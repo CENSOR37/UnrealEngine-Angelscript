@@ -48,6 +48,8 @@ asCScriptCode::asCScriptCode()
 	code = 0;
 	codeLength = 0;
 	sharedCode = false;
+	compiledWithinScript = nullptr;
+	compiledWithinNode = nullptr;
 }
 
 asCScriptCode::~asCScriptCode()

@@ -994,6 +994,83 @@ void asCCompiler::CompileMemberInitialization(asCByteCode *bc, bool onlyDefaults
 	}
 }
 
+void asCCompiler::VerifyDefaultArgumentValuesForFunction(asCScriptFunction* function, asCScriptNode* node)
+{
+	// Any parameters with default values should be compiled the way they would if the function was called
+	// This lets the compiler report errors in default values that aren't actually used by callees yet
+	for (asUINT i = 0; i < function->defaultArgs.GetLength(); i++)
+	{
+		if (function->defaultArgs[i] == nullptr)
+			continue;
+		if (function->defaultArgs[i]->GetLength() == 0)
+			continue;
+
+		// Parse the default arg string
+		asCParser parser(builder);
+		asCScriptCode code;
+		code.SetCode(script->name.AddressOf(), function->defaultArgs[i]->AddressOf(), false);
+		code.compiledWithinScript = script;
+		code.compiledWithinNode = node;
+
+		int origRow, origCol;
+		script->ConvertPosToRowCol(node->tokenPos, &origRow, &origCol);
+
+		code.lineOffset = origRow - 1;
+
+		int r = parser.ParseExpression(&code);
+		if( r < 0 )
+		{
+			asCString msg;
+			msg.Format(TXT_FAILED_TO_COMPILE_DEF_ARG_d_IN_FUNC_s, i, function->GetDeclaration(true, false, false, true));
+			Error(msg, node);
+			continue;
+		}
+
+		asCScriptNode *arg = parser.GetScriptNode();
+
+		// Temporarily set the script code to the default arg expression
+		asCScriptCode *origScript = script;
+		script = &code;
+
+		// Don't allow the expression to access local variables
+		isCompilingDefaultArg = true;
+
+		asCExprContext expr(builder);
+		r = CompileExpression(arg, &expr);
+
+		// Make sure the expression can be implicitly converted to the parameter type
+		if( r >= 0 )
+		{
+			asCArray<int> funcs;
+			funcs.PushLast(function->id);
+			asCArray<asSOverloadCandidate> matches;
+
+			if( MatchArgument(funcs, matches, &expr, i, true, true) == 0 )
+			{
+				asCString msg;
+				msg.Format("Default argument value %s has type %s, but function wants type %s.",
+					function->defaultArgs[i]->AddressOf(),
+					expr.type.dataType.Format(outFunc->nameSpace).AddressOf(),
+					function->parameterTypes[i].Format(outFunc->nameSpace).AddressOf()
+				);
+
+				Error(msg, node);
+				r = -1;
+			}
+		}
+
+		isCompilingDefaultArg = false;
+		script = origScript;
+
+		if( r < 0 )
+		{
+			asCString msg;
+			msg.Format(TXT_FAILED_TO_COMPILE_DEF_ARG_d_IN_FUNC_s, i, function->GetDeclaration(true, false, false, true));
+			Error(msg, node);
+		}
+	}
+}
+
 // Entry
 int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_script, asCArray<asCString> &in_parameterNames, asCScriptNode *in_func, asCScriptFunction *in_outFunc, sClassDeclaration *in_classDecl)
 {
@@ -1040,6 +1117,8 @@ int asCCompiler::CompileFunction(asCBuilder *in_builder, asCScriptCode *in_scrip
 		else
 			blockBegin = in_func;
 	}
+
+	VerifyDefaultArgumentValuesForFunction(in_outFunc, in_func);
 
 	asCByteCode bc(builder);
 
@@ -2511,6 +2590,8 @@ int asCCompiler::CompileDefaultAndNamedArgs(asCScriptNode *node, asCArray<asCExp
 		asCParser parser(builder);
 		asCScriptCode code;
 		code.SetCode(script->name.AddressOf(), defaultValue->AddressOf(), false);
+		code.compiledWithinScript = script;
+		code.compiledWithinNode = node;
 
 		int origRow, origCol;
 		script->ConvertPosToRowCol(node->tokenPos, &origRow, &origCol);

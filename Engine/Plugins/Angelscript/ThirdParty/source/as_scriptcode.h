@@ -65,6 +65,8 @@ public:
 	int              idx;
 	int              lineOffset;
 	asCArray<size_t> linePositions;
+	asCScriptCode*   compiledWithinScript;
+	class asCScriptNode*   compiledWithinNode;
 };
 
 END_AS_NAMESPACE

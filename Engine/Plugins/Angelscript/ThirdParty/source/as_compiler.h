@@ -374,6 +374,7 @@ protected:
 	void DestroyVariables(asCByteCode *bc);
 	asSNameSpace *DetermineNameSpace(const asCString &scope);
 	int  SetupParametersAndReturnVariable(asCArray<asCString> &parameterNames, asCScriptNode *func);
+	void VerifyDefaultArgumentValuesForFunction(asCScriptFunction* function, asCScriptNode* node);
 	bool AreAllTemplateSubtypesCovariant(const asCDataType &to, const asCDataType &from) const;
 	bool AreTemplateTypesWithFailedCovariance(const asCDataType &to, const asCDataType &from) const;
 	asCDataType ApplyDeterminesOutputType(const asCDataType& original, const asCDataType& determinedBy, bool bDoTypeCheck = true) const;

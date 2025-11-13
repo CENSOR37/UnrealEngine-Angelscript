@@ -6874,8 +6874,14 @@ bool asCBuilder::IsNodeInEditorOnlyCode(asCScriptCode* script, asCScriptNode* no
 {
 	if (isEditorOnlyModule)
 		return true;
+
 	if (scripts.GetLength() == 0 || script != scripts[0])
+	{
+		if (script->compiledWithinScript != nullptr && script->compiledWithinNode != nullptr)
+			return IsNodeInEditorOnlyCode(script->compiledWithinScript, script->compiledWithinNode);
 		return false;
+	}
+
 	if (node == nullptr)
 		return false;
 
@@ -6897,7 +6903,7 @@ void asCBuilder::CheckEditorOnlyType(asCTypeInfo* TypeInfo, asCScriptNode* node,
 			if (FAngelscriptManager::ConfigSettings->bErrorOnIncorrectEditorOnlyCode)
 			{
 				asCString str;
-				str.Format("Cannot use editor-only type %s outside of an EDITOR block", TypeInfo->GetName());
+				str.Format("Cannot use editor-only type %s outside of an EDITOR block", asCDataType::CreateType(TypeInfo, false).Format(nullptr, false, true).AddressOf());
 				WriteError(str, script, node);
 			}
 		}
