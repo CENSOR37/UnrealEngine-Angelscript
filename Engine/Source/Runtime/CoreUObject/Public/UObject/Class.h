@@ -1224,7 +1224,9 @@ namespace UE::CoreUObject::Private
 
 	template <typename CppStruct>
 		requires (!TStructOpsTypeTraits<CppStruct>::WithZeroConstructor)
-	void Construct(void* Dest)
+// AS FIX(LV): Angelscript support
+	void Construct(void* StructOps, void* Dest)
+// END AS FIX
 	{
 		using TraitsType = TStructOpsTypeTraits<CppStruct>;
 
@@ -1246,7 +1248,9 @@ namespace UE::CoreUObject::Private
 #if !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
 	template <typename CppStruct>
 		requires (!TStructOpsTypeTraits<CppStruct>::WithZeroConstructor)
-	void ConstructForTests(void* Dest)
+// AS FIX(LV): Angelscript support
+	void ConstructForTests(void* StructOps, void* Dest)
+// END AS FIX
 	{
 		using TraitsType = TStructOpsTypeTraits<CppStruct>;
 
@@ -1269,7 +1273,9 @@ namespace UE::CoreUObject::Private
 
 	template <typename CppStruct>
 		requires (!TStructOpsTypeTraits<CppStruct>::WithNoDestructor && !TIsPODType<CppStruct>::Value)
-	void Destruct(void* Dest)
+// AS FIX(LV): Angelscript support
+	void Destruct(void* StructOps, void* Dest)
+// END AS FIX
 	{
 		DestructItem((CppStruct*)Dest);
 	}
@@ -1339,7 +1345,9 @@ namespace UE::CoreUObject::Private
 
 	template <typename CppStruct>
 		requires (!!TStructOpsTypeTraits<CppStruct>::WithCopy)
-	bool Copy(void* Dest, void const* Src, int32 ArrayDim)
+// AS FIX(LV): Angelscript support
+	bool Copy(void* StructOps, void* Dest, void const* Src, int32 ArrayDim)
+// END AS FIX
 	{
 		static_assert((!TIsPODType<CppStruct>::Value), "You probably don't want custom copy for a POD type.");
 
@@ -1357,14 +1365,18 @@ namespace UE::CoreUObject::Private
 	// in your TStructOpsTypeTraits, which is not supported.
 	template <typename CppStruct>
 		requires (!!TStructOpsTypeTraits<CppStruct>::WithIdentical)
-	bool Identical(const void* A, const void* B, uint32 PortFlags, bool& bOutResult)
+// AS FIX(LV): Angelscript support
+	bool Identical(void* StructOps, const void* A, const void* B, uint32 PortFlags, bool& bOutResult)
+// END AS FIX
 	{
 		bOutResult = ((const CppStruct*)A)->Identical((const CppStruct*)B, PortFlags);
 		return true;
 	}
 	template <typename CppStruct>
 		requires (!!TStructOpsTypeTraits<CppStruct>::WithIdenticalViaEquality)
-	bool Identical(const void* A, const void* B, uint32 PortFlags, bool& bOutResult)
+// AS FIX(LV): Angelscript support
+	bool Identical(void* StructOps, const void* A, const void* B, uint32 PortFlags, bool& bOutResult)
+// END AS FIX
 	{
 		bOutResult = (*(const CppStruct*)A == *(const CppStruct*)B);
 		return true;
@@ -1372,7 +1384,9 @@ namespace UE::CoreUObject::Private
 
 	template <typename CppStruct>
 		requires (!!TStructOpsTypeTraits<CppStruct>::WithExportTextItem)
-	bool ExportTextItem(FString& ValueStr, const void* PropertyValue, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope)
+// HAZE FIX(LV): Meta tag to disallow instance components
+	bool ExportTextItem(void* StructOps, FString& ValueStr, const void* PropertyValue, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope)
+// END HAZE FIX
 	{
 		if (DefaultValue)
 		{
@@ -1384,14 +1398,18 @@ namespace UE::CoreUObject::Private
 			FMemory::Memzero(TmpDefaultValue.GetTypedPtr(), sizeof(CppStruct));
 			if constexpr (!GetCapabilities<CppStruct>().HasZeroConstructor)
 			{
-				Construct<CppStruct>(TmpDefaultValue.GetTypedPtr());
+// AS FIX(LV): Angelscript support
+				Construct<CppStruct>(StructOps, TmpDefaultValue.GetTypedPtr());
+// END AS FIX
 			}
 
 			const bool bResult = ((const CppStruct*)PropertyValue)->ExportTextItem(ValueStr, *(const CppStruct*)TmpDefaultValue.GetTypedPtr(), Parent, PortFlags, ExportRootScope);
 
 			if constexpr (GetCapabilities<CppStruct>().HasDestructor)
 			{
-				Destruct<CppStruct>(TmpDefaultValue.GetTypedPtr());
+// AS FIX(LV): Angelscript support
+				Destruct<CppStruct>(StructOps, TmpDefaultValue.GetTypedPtr());
+// END AS FIX
 			}
 
 			return bResult;
@@ -1461,7 +1479,9 @@ namespace UE::CoreUObject::Private
 
 	template <typename CppStruct>
 		requires (TModels_V<CGetTypeHashable, CppStruct>)
-	uint32 GetStructTypeHash(const void* Src)
+// AS FIX(LV): Angelscript support
+	uint32 GetStructTypeHash(void* StructOps, const void* Src)
+// END AS FIX
 	{
 		return GetTypeHashHelper(*(const CppStruct*)Src);
 	}
@@ -1520,12 +1540,13 @@ namespace UE::CoreUObject::Private
 		return ((CppStruct*)Data)->ResolveVisitedPathInfo(Info);
 	}
 
+// AS FIX(LV): Angelscript support
 	#define UE_FOREACH_FAKE_VTABLE_FUNC(IndexNameFunctype) \
-		IndexNameFunctype(0,	Construct,								void(void* Address)) \
+		IndexNameFunctype(0,	Construct,								void(void* StructOps, void* Address)) \
 		UE_FOREACH_FAKE_VTABLE_FUNC_WITH_TESTS_ONLY( \
-		IndexNameFunctype(1,	ConstructForTests,						void(void* Address)) \
+		IndexNameFunctype(1,	ConstructForTests,						void(void* StructOps, void* Address)) \
 		) \
-		IndexNameFunctype(2,	Destruct,								void(void* Address)) \
+		IndexNameFunctype(2,	Destruct,								void(void* StructOps, void* Address)) \
 		IndexNameFunctype(3,	SerializeArchive,						bool(FArchive& Ar, void* Data, UStruct* DefaultsStruct, const void* Defaults)) \
 		IndexNameFunctype(4,	SerializeSlot,							bool(FStructuredArchive::FSlot Slot, void* Data, UStruct* DefaultsStruct, const void* Defaults)) \
 		IndexNameFunctype(5,	PostSerialize,							void(const FArchive& Ar, void* Data)) \
@@ -1533,15 +1554,15 @@ namespace UE::CoreUObject::Private
 		IndexNameFunctype(7,	NetDeltaSerialize,						bool(FNetDeltaSerializeInfo& DeltaParms, void* Data)) \
 		IndexNameFunctype(8,	PostScriptConstruct,					void(void* Data)) \
 		IndexNameFunctype(9,	GetPreloadDependencies,					void(void* Data, TArray<UObject*>& OutDeps)) \
-		IndexNameFunctype(10,	Copy,									bool(void* Dest, void const* Src, int32 ArrayDim)) \
-		IndexNameFunctype(11,	Identical,								bool(const void* A, const void* B, uint32 PortFlags, bool& bOutResult)) \
-		IndexNameFunctype(12,	ExportTextItem,							bool(FString& ValueStr, const void* PropertyValue, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope)) \
+		IndexNameFunctype(10,	Copy,									bool(void* StructOps, void* Dest, void const* Src, int32 ArrayDim)) \
+		IndexNameFunctype(11,	Identical,								bool(void* StructOps, const void* A, const void* B, uint32 PortFlags, bool& bOutResult)) \
+		IndexNameFunctype(12,	ExportTextItem,							bool(void* StructOps, FString& ValueStr, const void* PropertyValue, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope)) \
 		IndexNameFunctype(13,	ImportTextItem,							bool(const TCHAR*& Buffer, void* Data, int32 PortFlags, UObject* OwnerObject, FOutputDevice* ErrorText)) \
 		IndexNameFunctype(14,	FindInnerPropertyInstance,				bool(FName PropertyName, const void* Data, const FProperty*& OutProp, const void*& OutData)) \
 		IndexNameFunctype(15,	AddStructReferencedObjects,				void(*())(void* A, FReferenceCollector& Collector)) \
 		IndexNameFunctype(16,	SerializeFromMismatchedTag,				bool(FPropertyTag const& Tag, FArchive& Ar, void* Data)) \
 		IndexNameFunctype(17,	StructuredSerializeFromMismatchedTag,	bool(FPropertyTag const& Tag, FStructuredArchive::FSlot Slot, void* Data)) \
-		IndexNameFunctype(18,	GetStructTypeHash,						uint32(const void* Src)) \
+		IndexNameFunctype(18,	GetStructTypeHash,						uint32(void* StructOps, const void* Src)) \
 		IndexNameFunctype(19,	InitializeIntrusiveUnsetOptionalValue,	void(void* Data)) \
 		IndexNameFunctype(20,	IsIntrusiveOptionalValueSet,			bool(const void* Data)) \
 		IndexNameFunctype(21,	ClearIntrusiveOptionalValue,			void(void* Data)) \
@@ -1550,6 +1571,7 @@ namespace UE::CoreUObject::Private
 		) \
 		IndexNameFunctype(23,	Visit,									EPropertyVisitorControlFlow(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& Context)> InFunc)) \
 		IndexNameFunctype(24,	ResolveVisitedPathInfo,					void*(void* Data, const FPropertyVisitorInfo& Info))
+// END AS FIX
 
 	// These represent one function per optional function in the fake vtable.
 	enum class EStructOpsFakeVTableFlags : uint32
@@ -1765,14 +1787,18 @@ public:
 		/** Call the C++ constructor **/
 		void Construct(void *Dest)
 		{
-			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Construct>()(Dest);
+// AS FIX(LV): Angelscript support
+			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Construct>()(this, Dest);
+// END AS FIX
 		}
 
 #if !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
 		/** Call the C++ constructor without value-init (new T instead of new T()) **/
 		void ConstructForTests(void* Dest)
 		{
-			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::ConstructForTests>()(Dest);
+// AS FIX(LV): Angelscript support
+			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::ConstructForTests>()(this, Dest);
+// END AS FIX
 		}
 #endif
 
@@ -1785,7 +1811,9 @@ public:
 		/** Call the C++ destructor **/
 		void Destruct(void *Dest)
 		{
-			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Destruct>()(Dest);
+// AS FIX(LV): Angelscript support
+			FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Destruct>()(this, Dest);
+// END AS FIX
 		}
 
 		/** return the sizeof() of this structure **/
@@ -1942,7 +1970,9 @@ public:
 		 */
 		bool Copy(void* Dest, void const* Src, int32 ArrayDim)
 		{
-			return HasCopy() && FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Copy>()(Dest, Src, ArrayDim);
+// AS FIX(LV): Angelscript support
+			return HasCopy() && FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Copy>()(this, Dest, Src, ArrayDim);
+// END AS FIX
 		}
 
 		/** return true if this struct can compare **/
@@ -1957,7 +1987,9 @@ public:
 		 */
 		bool Identical(const void* A, const void* B, uint32 PortFlags, bool& bOutResult)
 		{
-			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Identical>()(A, B, PortFlags, bOutResult);
+// AS FIX(LV): Angelscript support
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Identical>()(this, A, B, PortFlags, bOutResult);
+// END AS FIX
 		}
 
 		/** return true if this struct can export **/
@@ -1972,7 +2004,9 @@ public:
 		 */
 		bool ExportTextItem(FString& ValueStr, const void* PropertyValue, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope)
 		{
-			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::ExportTextItem>()(ValueStr, PropertyValue, DefaultValue, Parent, PortFlags, ExportRootScope);
+// HAZE FIX(LV): Meta tag to disallow instance components
+			return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::ExportTextItem>()(this, ValueStr, PropertyValue, DefaultValue, Parent, PortFlags, ExportRootScope);
+// END HAZE FIX
 		}
 
 		/** return true if this struct can import **/
@@ -2060,7 +2094,9 @@ public:
 		{
 			if (HasGetTypeHash())
 			{
-				return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::GetStructTypeHash>()(Src);
+// AS FIX(LV): Angelscript support
+				return FakeVPtr->GetHandlingFunc<UE::CoreUObject::Private::EStructOpsFakeVTableFlags::GetStructTypeHash>()(this, Src);
+// END AS FIX
 			}
 			else
 			{
@@ -2073,10 +2109,6 @@ public:
 		{
 			return GetCapabilities().ComputedPropertyFlags;
 		}
-
-// HAZE FIX(LV): Angelscript
-		virtual void GetCppTraits(bool& OutHasConstructor, bool& OutHasDestructor, bool& OutHasAssignment, bool& OutHasCopyConstructor) const = 0;
-// END HAZE FIX
 
 		/** return true if this struct is abstract **/
 		bool IsAbstract() const
@@ -3869,7 +3901,7 @@ public:
 #endif
 
 // AS FIX(LV): Runtime generated classes (angelscript)
-	TMap<FName, TPair<FGenericFuncPtr, ASAutoCaller::FunctionCaller>> GenericFuncPtrMap;
+	TMap<FName, ASAutoCaller::FReflectedFunctionPointers> ASReflectedFunctionPointers;
 	void* ScriptTypePtr = nullptr;
 	bool bIsScriptClass = false;
 

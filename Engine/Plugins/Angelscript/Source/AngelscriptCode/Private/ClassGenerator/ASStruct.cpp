@@ -23,26 +23,48 @@ struct FASStructOps : UASStruct::ICppStructOps
 	asIScriptFunction* ToStrFunction;
 	asIScriptFunction* HashFunction;
 
+	struct FASFakeVTable : public UE::CoreUObject::Private::FStructOpsFakeVTable
+	{
+		void* Construct;
+		void* ConstructForTests;
+		void* Destruct;
+		void* Copy;
+		void* Identical;
+		void* GetStructTypeHash;
+	};
+
+	FASFakeVTable FakeVTable;
+
 	FASStructOps(UASStruct* InStruct, int32 InSize, int32 InAlignment)
 		: UASStruct::ICppStructOps(InSize, InAlignment)
 		, Struct(InStruct)
 		, ScriptType((asCObjectType*)InStruct->ScriptType)
 	{
 		SetFromStruct(InStruct);
-	}
+		FakeVPtr = &FakeVTable;
 
-	virtual FCapabilities GetCapabilities() const
-	{
-		FCapabilities Capabilities;
-		FMemory::Memzero(Capabilities);
-		Capabilities.HasDestructor = true;
-		Capabilities.HasCopy = true;
-		Capabilities.HasIdentical = (EqualsFunction != nullptr);
-		Capabilities.HasGetTypeHash = (HashFunction != nullptr);
-		// used by blueprint
-		Capabilities.ComputedPropertyFlags |= (HashFunction != nullptr) ? CPF_HasGetValueTypeHash : CPF_None;
+		FakeVTable.Flags = 
+			UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Construct
+			| UE::CoreUObject::Private::EStructOpsFakeVTableFlags::ConstructForTests
+			| UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Destruct
+			| UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Copy
+			| UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Identical
+			| UE::CoreUObject::Private::EStructOpsFakeVTableFlags::GetStructTypeHash
+		;
 
-		return Capabilities;
+		FakeVTable.Construct = &FASStructOps::Construct;
+		FakeVTable.ConstructForTests = &FASStructOps::Construct;
+		FakeVTable.Destruct = &FASStructOps::Destruct;
+		FakeVTable.Copy = &FASStructOps::Copy;
+		FakeVTable.Identical = &FASStructOps::Identical;
+		FakeVTable.GetStructTypeHash = &FASStructOps::GetStructTypeHash;
+
+		FMemory::Memzero(FakeVTable.Capabilities);
+		FakeVTable.Capabilities.HasDestructor = true;
+		FakeVTable.Capabilities.HasCopy = true;
+		FakeVTable.Capabilities.HasIdentical = (EqualsFunction != nullptr);
+		FakeVTable.Capabilities.HasGetTypeHash = (HashFunction != nullptr);
+		FakeVTable.Capabilities.ComputedPropertyFlags |= (HashFunction != nullptr) ? CPF_HasGetValueTypeHash : CPF_None;
 	}
 
 	void SetFromStruct(UASStruct* InStruct)
@@ -97,68 +119,63 @@ struct FASStructOps : UASStruct::ICppStructOps
 		}
 	}
 
-	void Construct(void *Dest) override
+	static void Construct(FASStructOps* Ops, void *Dest)
 	{
-		if (ScriptType == nullptr)
+		if (Ops->ScriptType == nullptr)
 		{
-			FMemory::Memzero(Dest, GetSize());
+			FMemory::Memzero(Dest, Ops->GetSize());
 			return;
 		}
 
-		new(Dest) asCScriptObject(ScriptType);
+		new(Dest) asCScriptObject(Ops->ScriptType);
 
-		if (ConstructFunction != nullptr)
+		if (Ops->ConstructFunction != nullptr)
 		{
 			// Call the angelscript constructor of the scriptobject
 			FAngelscriptContext Context;
-			Context->Prepare(ConstructFunction);
+			Context->Prepare(Ops->ConstructFunction);
 			Context->SetObject((asIScriptObject*)Dest);
 			Context->Execute();
 		}
 		else
 		{
-			FMemory::Memzero(Dest, GetSize());
+			FMemory::Memzero(Dest, Ops->GetSize());
 		}
 	}
 
-	void ConstructForTests(void* Dest) override
+	static void Destruct(FASStructOps* Ops, void *Dest)
 	{
-		Construct(Dest);
-	}
-
-	void Destruct(void *Dest) override
-	{
-		if (ScriptType == nullptr)
+		if (Ops->ScriptType == nullptr)
 		{
-			FMemory::Memzero(Dest, GetSize());
+			FMemory::Memzero(Dest, Ops->GetSize());
 			return;
 		}
 
 		auto* ScriptObject = (asCScriptObject*)(Dest);
-		ScriptObject->CallDestructor(ScriptType);
+		ScriptObject->CallDestructor(Ops->ScriptType);
 	}
 
-	bool Copy(void* Dest, void const* Src, int32 ArrayDim) override
+	static bool Copy(FASStructOps* Ops, void* Dest, void const* Src, int32 ArrayDim)
 	{
-		if (ScriptType == nullptr)
+		if (Ops->ScriptType == nullptr)
 			return true;
 
 		auto* DestObject = (asCScriptObject*)(Dest);
 		auto* SourceObject = (asCScriptObject*)(Src);
-		DestObject->PerformCopy(SourceObject, ScriptType, ScriptType);
+		DestObject->PerformCopy(SourceObject, Ops->ScriptType);
 		return true;
 	}
 
-	bool Identical(const void* A, const void* B, uint32 PortFlags, bool& bOutResult) override
+	static bool Identical(FASStructOps* Ops, const void* A, const void* B, uint32 PortFlags, bool& bOutResult)
 	{
-		if (ScriptType == nullptr)
+		if (Ops->ScriptType == nullptr)
 			return false;
-		if (EqualsFunction == nullptr)
+		if (Ops->EqualsFunction == nullptr)
 			return false;
 
 		// Call the angelscript compare function
 		FAngelscriptContext Context;
-		Context->Prepare(EqualsFunction);
+		Context->Prepare(Ops->EqualsFunction);
 		Context->SetObject((asIScriptObject*)A);
 		Context->SetArgAddress(0, (void*)B);
 		Context->Execute();
@@ -166,72 +183,17 @@ struct FASStructOps : UASStruct::ICppStructOps
 		return true;
 	}
 
-	virtual bool Serialize(FArchive& Ar, void* Data, UStruct* DefaultsStruct, const void* Defaults) { return false; }
-	virtual bool Serialize(FStructuredArchive::FSlot Slot, void* Data, UStruct* DefaultsStruct, const void* Defaults) { return false; }
-	virtual void PostSerialize(const FArchive& Ar, void *Data) {}
-
-	virtual bool NetSerialize(FArchive& Ar, class UPackageMap* Map, bool& bOutSuccess, void *Data) { return false; }
-	virtual bool NetDeltaSerialize(FNetDeltaSerializeInfo & DeltaParms, void *Data) { return false; }
-	virtual bool ExportTextItem(FString& ValueStr, const void* PropertyValue, const void* DefaultValue, class UObject* Parent, int32 PortFlags, class UObject* ExportRootScope) { return false; }
-	virtual bool ImportTextItem(const TCHAR*& Buffer, void* Data, int32 PortFlags, class UObject* OwnerObject, FOutputDevice* ErrorText) { return false; }
-	virtual bool SerializeFromMismatchedTag(struct FPropertyTag const& Tag, FArchive& Ar, void *Data) { return false; }
-	virtual bool StructuredSerializeFromMismatchedTag(struct FPropertyTag const& Tag, FStructuredArchive::FSlot Slot, void *Data) { return false; }
-	virtual bool FindInnerPropertyInstance(FName PropertyName, const void* Data, const FProperty*& OutProp, const void*& OutData) const override { return false;}
-
-	virtual void PostScriptConstruct(void *Data) {}
-	virtual void GetPreloadDependencies(void* Data, TArray<UObject*>& OutDeps) {}
-
-	virtual uint32 GetStructTypeHash(const void* Src)
+	static uint32 GetStructTypeHash(FASStructOps* Ops, const void* Src)
 	{
-		if (HashFunction == nullptr)
+		if (Ops->HashFunction == nullptr)
 			return 0;
 
 		FAngelscriptContext Context;
-		Context->Prepare(HashFunction);
+		Context->Prepare(Ops->HashFunction);
 		Context->SetObject(const_cast<void*>(Src));
 		Context->Execute();
 		return Context->GetReturnDWord();
 	}
-
-	virtual TPointerToAddStructReferencedObjects AddStructReferencedObjects() { return nullptr; }
-
-	void GetCppTraits(bool& OutHasConstructor, bool& OutHasDestructor, bool& OutHasAssignmentOperator, bool& OutHasCopyConstructor) const
-	{
-		OutHasConstructor        = true;
-		OutHasDestructor         = true;
-		OutHasAssignmentOperator = true;
-		OutHasCopyConstructor    = true;
-	}
-
-#if WITH_EDITOR
-	virtual bool CanEditChange(const FEditPropertyChain& PropertyChain, const void* Data) const { return true; }
-#endif
-
-	virtual void InitializeIntrusiveUnsetOptionalValue(void* Data) const override {}
-	virtual bool IsIntrusiveOptionalValueSet(const void* Data) const override { return false; }
-	virtual void ClearIntrusiveOptionalValue(void* Data) const override {}
-	virtual bool IsIntrusiveOptionalSafeForGC() const override { return false; }
-
-	virtual EPropertyVisitorControlFlow Visit(FPropertyVisitorContext& Context, const TFunctionRef<EPropertyVisitorControlFlow(const FPropertyVisitorContext& Context)> InFunc) const override
-	{
-		if (!Struct)
-		{
-			return EPropertyVisitorControlFlow::StepOver;
-		}
-
-		return Struct->Visit(Context, InFunc);
-	}
-
-	void* ResolveVisitedPathInfo(void* Data, const FPropertyVisitorInfo& Info) const override
-	{
-		if (!Struct)
-		{
-			return nullptr;
-		}
-
-		return Struct->ResolveVisitedPathInfo(Data, Info);
-	}
-
 };
 
 UASStruct::UASStruct(const FObjectInitializer& ObjectInitializer)
