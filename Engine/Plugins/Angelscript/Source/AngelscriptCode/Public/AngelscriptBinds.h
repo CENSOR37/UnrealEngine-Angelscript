@@ -48,10 +48,10 @@
 #define METHODPR_NOJIT(Ret,Cls,Name,Args) AS_CALLER((Ret(Cls::*)Args)&Cls::Name)
 
 #if AS_CAN_GENERATE_JIT
-#define METHODPR(Ret,Cls,Name,Args) AS_CALLER((Ret(Cls::*)Args)&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), false
-#define METHODPR_TRIVIAL(Ret,Cls,Name,Args) AS_CALLER((Ret(Cls::*)Args)&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), true
-#define METHOD(Cls,Name) AS_CALLER(&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), false
-#define METHOD_TRIVIAL(Cls,Name) AS_CALLER(&Cls::Name), AS_STRINGIZE(Cls), AS_STRINGIZE(Name), true
+#define METHODPR(Ret,Cls,Name,Args) AS_CALLER((Ret(Cls::*)Args)&Cls::Name), AS_STRINGIZE(Name), false
+#define METHODPR_TRIVIAL(Ret,Cls,Name,Args) AS_CALLER((Ret(Cls::*)Args)&Cls::Name), AS_STRINGIZE(Name), true
+#define METHOD(Cls,Name) AS_CALLER(&Cls::Name), AS_STRINGIZE(Name), false
+#define METHOD_TRIVIAL(Cls,Name) AS_CALLER(&Cls::Name), AS_STRINGIZE(Name), true
 #define FUNCPR(Ret,Name,Args) AS_CALLER((Ret(*)Args)&Name), AS_STRINGIZE(Name), false
 #define FUNCPR_TRIVIAL(Ret,Name,Args) AS_CALLER((Ret(*)Args)&Name), AS_STRINGIZE(Name), true
 #define FUNC(Name) AS_CALLER(&Name), AS_STRINGIZE(Name), false
@@ -240,8 +240,14 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	inline int Method(FBindString Signature, FASBindFunctionPointers FunctionPointers, FBindString FunctionName, bool bTrivial, void* UserData = nullptr)
 	{
 		int FunctionId = BindMethod(Signature, FunctionPointers, UserData);
-		SCRIPT_NATIVE_FUNCTION(FunctionName.ToCString_EnsureConstant(), bTrivial);
-		checkf(FunctionPointers.FunctionPointer.flag == 2, TEXT("Method must be bound using a METHOD() macro instead of FUNC() macro"));
+		if (FunctionPointers.FunctionPointer.flag == 2)
+		{
+			SCRIPT_NATIVE_FUNCTION(FunctionName.ToCString_EnsureConstant(), bTrivial);
+		}
+		else
+		{
+			SCRIPT_NATIVE_METHOD(*this, FunctionName.ToCString_EnsureConstant(), bTrivial);
+		}
 		return FunctionId;
 	}
 
@@ -255,14 +261,6 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		int FunctionId = BindMethod(Signature, FunctionPointers, BindParams, UserData);
 		SCRIPT_NATIVE_FUNCTION(FunctionName.ToCString_EnsureConstant(), bTrivial);
 		checkf(FunctionPointers.FunctionPointer.flag == 2, TEXT("Method must be bound using a METHOD() macro instead of FUNC() macro"));
-		return FunctionId;
-	}
-
-	inline int Method(FBindString Signature, FASBindFunctionPointers FunctionPointers, FBindString MethodClass, FBindString MethodName, bool bTrivial, void* UserData = nullptr)
-	{
-		int FunctionId = BindMethod(Signature, FunctionPointers, UserData);
-		SCRIPT_NATIVE_METHOD(*this, MethodName.ToCString_EnsureConstant(), bTrivial);
-		checkf(FunctionPointers.FunctionPointer.flag == 3, TEXT("Static function must be bound using a FUNC() macro instead of METHOD() macro"));
 		return FunctionId;
 	}
 
