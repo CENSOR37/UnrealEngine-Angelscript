@@ -568,6 +568,8 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilityTaskLibrary : public UBlueprintFunct
 		const FGameplayTargetDataFilterHandle& Filter,
 		const FGameplayTagRequirements& SourceTagRequirements,
 		const FGameplayTagRequirements& TargetTagRequirements,
+		const FGameplayTagRequirements& AssetTagRequirements,
+		const FGameplayTagRequirements& GrantedTagRequirements,
 		const bool bTriggerOnce = false,
 		AActor* ExternalOwner = nullptr,
 		const bool bListenForPeriodicEffect = false
@@ -578,6 +580,8 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilityTaskLibrary : public UBlueprintFunct
 			Filter,
 			SourceTagRequirements,
 			TargetTagRequirements,
+			AssetTagRequirements,
+			GrantedTagRequirements,
 			bTriggerOnce,
 			ExternalOwner,
 			bListenForPeriodicEffect
@@ -590,6 +594,8 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilityTaskLibrary : public UBlueprintFunct
 		const FGameplayTargetDataFilterHandle& Filter,
 		const FGameplayTagQuery& SourceTagQuery,
 		const FGameplayTagQuery& TargetTagQuery,
+		const FGameplayTagQuery& InAssetTagQuery,
+		const FGameplayTagQuery& InGrantedTagQuery,
 		const bool bTriggerOnce = false,
 		AActor* ExternalOwner = nullptr,
 		const bool bListenForPeriodicEffect = false
@@ -600,6 +606,8 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilityTaskLibrary : public UBlueprintFunct
 			Filter,
 			SourceTagQuery,
 			TargetTagQuery,
+			InAssetTagQuery,
+			InGrantedTagQuery,
 			bTriggerOnce,
 			ExternalOwner,
 			bListenForPeriodicEffect
@@ -612,6 +620,8 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilityTaskLibrary : public UBlueprintFunct
 		const FGameplayTargetDataFilterHandle& Filter,
 		const FGameplayTagRequirements& SourceTagRequirements,
 		const FGameplayTagRequirements& TargetTagRequirements,
+		const FGameplayTagRequirements& AssetTagRequirements,
+		const FGameplayTagRequirements& GrantedTagRequirements,
 		const bool bTriggerOnce = false,
 		AActor* ExternalOwner = nullptr,
 		const bool bListenForPeriodicEffect = false
@@ -622,6 +632,8 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilityTaskLibrary : public UBlueprintFunct
 			Filter,
 			SourceTagRequirements,
 			TargetTagRequirements,
+			AssetTagRequirements,
+			GrantedTagRequirements,
 			bTriggerOnce,
 			ExternalOwner,
 			bListenForPeriodicEffect
@@ -634,6 +646,8 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilityTaskLibrary : public UBlueprintFunct
 		const FGameplayTargetDataFilterHandle& Filter,
 		const FGameplayTagQuery& SourceTagQuery,
 		const FGameplayTagQuery& TargetTagQuery,
+		const FGameplayTagQuery& AssetTagQuery,
+		const FGameplayTagQuery& GrantedTagQuery,
 		const bool bTriggerOnce = false,
 		AActor* ExternalOwner = nullptr,
 		const bool bListenForPeriodicEffect = false
@@ -644,6 +658,8 @@ class ANGELSCRIPTGAS_API UAngelscriptAbilityTaskLibrary : public UBlueprintFunct
 			Filter,
 			SourceTagQuery,
 			TargetTagQuery,
+			AssetTagQuery,
+			GrantedTagQuery,
 			bTriggerOnce,
 			ExternalOwner,
 			bListenForPeriodicEffect
