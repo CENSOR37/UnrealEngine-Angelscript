@@ -42,5 +42,5 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UEnhancedInputComponent(FAngel
 		{
 			return InputComponent.BindDebugKey(Chord, KeyEvent, Delegate.GetUObject(), Delegate.GetFunctionName(), bExecuteWhenPaused);
 		});
-	UEnhancedInputComponent_.Method("FInputActionValue GetBoundActionValue(const UInputAction Action)", METHODPR_TRIVIAL(FInputActionValue, UEnhancedInputComponent, GetBoundActionValue, (const UInputAction*)));
+	UEnhancedInputComponent_.Method("FInputActionValue GetBoundActionValue(const UInputAction Action)", METHODPR_TRIVIAL(FInputActionValue, UEnhancedInputComponent, GetBoundActionValue, (const UInputAction*) const));
 });
