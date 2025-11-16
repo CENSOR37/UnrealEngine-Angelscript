@@ -52,12 +52,12 @@ struct FASStructOps : UASStruct::ICppStructOps
 			| UE::CoreUObject::Private::EStructOpsFakeVTableFlags::GetStructTypeHash
 		;
 
-		FakeVTable.Construct = &FASStructOps::Construct;
-		FakeVTable.ConstructForTests = &FASStructOps::Construct;
-		FakeVTable.Destruct = &FASStructOps::Destruct;
-		FakeVTable.Copy = &FASStructOps::Copy;
-		FakeVTable.Identical = &FASStructOps::Identical;
-		FakeVTable.GetStructTypeHash = &FASStructOps::GetStructTypeHash;
+		FakeVTable.Construct = reinterpret_cast<void*>(&FASStructOps::Construct);
+		FakeVTable.ConstructForTests = reinterpret_cast<void*>(&FASStructOps::Construct);
+		FakeVTable.Destruct = reinterpret_cast<void*>(&FASStructOps::Destruct);
+		FakeVTable.Copy = reinterpret_cast<void*>(&FASStructOps::Copy);
+		FakeVTable.Identical = reinterpret_cast<void*>(&FASStructOps::Identical);
+		FakeVTable.GetStructTypeHash = reinterpret_cast<void*>(&FASStructOps::GetStructTypeHash);
 
 		FMemory::Memzero(FakeVTable.Capabilities);
 		FakeVTable.Capabilities.HasDestructor = true;
