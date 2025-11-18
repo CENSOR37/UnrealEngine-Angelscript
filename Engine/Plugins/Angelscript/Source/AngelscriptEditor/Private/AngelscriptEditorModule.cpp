@@ -731,7 +731,14 @@ void FAngelscriptEditorModule::RegisterToolsMenuEntries()
 		{
 			ParamPath = FPaths::ProjectDir() / VSCodeWorkspacePath;
 		}
+#if PLATFORM_MAC
+		FString Cmd = FString::Printf(TEXT("open -a \"Visual Studio Code\" \"%s\""), *ParamPath);
+		auto CmdStringCast = StringCast<ANSICHAR>(*Cmd);
+		const char* CmdCharArray = CmdStringCast.Get();
+		system(CmdCharArray);
+#else
 		FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("\"%s\""), *ParamPath));
+#endif
 	}));
 	
 	Section.AddMenuEntry("ASOpenCode",
