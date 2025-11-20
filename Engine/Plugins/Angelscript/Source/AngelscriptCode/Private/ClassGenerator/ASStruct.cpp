@@ -26,7 +26,9 @@ struct FASStructOps : UASStruct::ICppStructOps
 	struct FASFakeVTable : public UE::CoreUObject::Private::FStructOpsFakeVTable
 	{
 		void* Construct;
+#if !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
 		void* ConstructForTests;
+#endif
 		void* Destruct;
 		void* Copy;
 		void* Identical;
@@ -45,7 +47,9 @@ struct FASStructOps : UASStruct::ICppStructOps
 
 		FakeVTable.Flags = 
 			UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Construct
+#if !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
 			| UE::CoreUObject::Private::EStructOpsFakeVTableFlags::ConstructForTests
+#endif
 			| UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Destruct
 			| UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Copy
 			| UE::CoreUObject::Private::EStructOpsFakeVTableFlags::Identical
@@ -53,7 +57,9 @@ struct FASStructOps : UASStruct::ICppStructOps
 		;
 
 		FakeVTable.Construct = reinterpret_cast<void*>(&FASStructOps::Construct);
+#if !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
 		FakeVTable.ConstructForTests = reinterpret_cast<void*>(&FASStructOps::Construct);
+#endif
 		FakeVTable.Destruct = reinterpret_cast<void*>(&FASStructOps::Destruct);
 		FakeVTable.Copy = reinterpret_cast<void*>(&FASStructOps::Copy);
 		FakeVTable.Identical = reinterpret_cast<void*>(&FASStructOps::Identical);
