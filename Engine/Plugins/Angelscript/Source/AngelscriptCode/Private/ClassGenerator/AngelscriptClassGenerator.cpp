@@ -3978,18 +3978,15 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 	FArchive ArDummy;
 	for (auto PropDesc : ClassDesc->Properties)
 	{
-		// Find FProperty for this
-		FString PropertyName = *PropDesc->GetUnrealPropertyName();
-
 		// Look up the old property so we know if we have a FProperty associated
-		auto OldProperty = ClassData.OldClass->GetProperty(PropertyName);
+		auto OldProperty = ClassData.OldClass->GetProperty(PropDesc->PropertyName);
 		PropDesc->bHasUnrealProperty = OldProperty.IsValid() && OldProperty->bHasUnrealProperty;
 
 		// Could be a new property that's not in the class. No big deal.
 		if (!PropDesc->bHasUnrealProperty)
 			continue;
 
-		FProperty* Property = Class->FindPropertyByName(FName(PropertyName));
+		FProperty* Property = Class->FindPropertyByName(FName(*PropDesc->GetUnrealPropertyName()));
 
 		// Only re-link properties directly in this class
 		if (Property->GetOwnerClass() != Class)
