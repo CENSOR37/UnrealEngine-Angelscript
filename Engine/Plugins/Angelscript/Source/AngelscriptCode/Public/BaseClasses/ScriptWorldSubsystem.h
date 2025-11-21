@@ -14,6 +14,11 @@ class ANGELSCRIPTCODE_API UScriptWorldSubsystem : public UWorldSubsystem, public
 
 public:
 
+	UScriptWorldSubsystem(const FObjectInitializer& Initializer)
+		: Super()
+		, FTickableGameObject(IsTemplate() ? ETickableTickType::Never : ETickableTickType::NewObject)
+	{}
+
 	// Create this subsystem for worlds representing levels loaded in the editor
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "World Subsystem")
 	bool bCreateForLevelEditorWorlds = false;

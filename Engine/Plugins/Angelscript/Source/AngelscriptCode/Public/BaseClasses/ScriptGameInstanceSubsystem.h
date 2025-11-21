@@ -11,6 +11,11 @@ class ANGELSCRIPTCODE_API UScriptGameInstanceSubsystem : public UGameInstanceSub
 
 public:
 
+	UScriptGameInstanceSubsystem(const FObjectInitializer& Initializer)
+		: Super()
+		, FTickableGameObject(IsTemplate() ? ETickableTickType::Never : ETickableTickType::NewObject)
+	{}
+
 	bool bInitialized = false;
 
 	virtual bool ShouldCreateSubsystem(UObject* Outer) const override

@@ -11,6 +11,11 @@ class ANGELSCRIPTCODE_API UScriptEngineSubsystem : public UEngineSubsystem, publ
 
 public:
 
+	UScriptEngineSubsystem(const FObjectInitializer& Initializer)
+		: Super()
+		, FTickableGameObject(IsTemplate() ? ETickableTickType::Never : ETickableTickType::NewObject)
+	{}
+
 	// Enable this subsystem to tick when paused
 	UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Engine Subsystem")
 	bool bIsTickableWhenPaused = true;

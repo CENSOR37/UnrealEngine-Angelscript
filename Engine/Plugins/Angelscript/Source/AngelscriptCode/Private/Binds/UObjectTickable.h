@@ -10,6 +10,12 @@ class ANGELSCRIPTCODE_API UObjectTickable : public UObject, public FTickableGame
 	GENERATED_BODY()
 
 public:
+
+	UObjectTickable(const FObjectInitializer& Initializer)
+		: Super(Initializer)
+		, FTickableGameObject(IsTemplate() ? ETickableTickType::Never : ETickableTickType::NewObject)
+	{}
+
 	UPROPERTY(ScriptReadWrite)
 	TObjectPtr<UWorld> World;
 
