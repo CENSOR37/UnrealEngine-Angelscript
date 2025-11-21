@@ -35,6 +35,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 	FKey_.Method("bool IsAxis3D() const", FUNC_NOJIT(FKey::IsAxis3D));
 	FKey_.Method("FText GetDisplayName(bool bLongDisplayName = true) const", FUNC_NOJIT(FKey::GetDisplayName));
 	FKey_.Method("FName GetKeyName() const", FUNC_NOJIT(FKey::GetFName));
+	FKey_.Method("FKey GetVirtualKey() const", FUNC_NOJIT(FKey::GetVirtualKey));
 
 	FKey_.Method("bool opEquals(const FKey& Other) const",
 	[](const FKey& A, const FKey& B) -> bool
@@ -515,7 +516,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 		BIND_EKEYS(Android_Volume_Down);
 		BIND_EKEYS(Android_Menu);
 
-		// Virtual buttons that use other buttons depending on the platform
+		// Virtual keys that need to be resolved with GetVirtualKey()
 		BIND_EKEYS(Virtual_Gamepad_Accept);
 		BIND_EKEYS(Virtual_Gamepad_Back);
 
@@ -523,9 +524,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 
 #undef BIND_EKEYS
 
-		FAngelscriptBinds::BindGlobalFunction("const FKey GetVirtual_Accept() property", []() -> FKey { return EKeys::Virtual_Gamepad_Accept; });
-		FAngelscriptBinds::DeprecatePreviousBind("Renamed to Virtual_Gamepad_Accept in 5.7");
-		FAngelscriptBinds::BindGlobalFunction("const FKey GetVirtual_Back() property", []() -> FKey { return EKeys::Virtual_Gamepad_Back; });
-		FAngelscriptBinds::DeprecatePreviousBind("Renamed to Virtual_Gamepad_Back in 5.7");
+		// Helper functions to automatically resolve virtual keys, backwards compatible with previous virtual key usage
+		FAngelscriptBinds::BindGlobalFunction("const FKey GetVirtual_Accept() property", []() -> FKey { return EKeys::Virtual_Gamepad_Accept.GetVirtualKey(); });
+		FAngelscriptBinds::BindGlobalFunction("const FKey GetVirtual_Back() property", []() -> FKey { return EKeys::Virtual_Gamepad_Back.GetVirtualKey(); });
 	}
 });
