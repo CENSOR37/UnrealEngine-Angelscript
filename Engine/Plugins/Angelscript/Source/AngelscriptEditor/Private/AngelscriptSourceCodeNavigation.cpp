@@ -121,7 +121,7 @@ private:
 		const FString VSCodeWorkspacePath = FAngelscriptManager::ConfigSettings->VSCodeWorkspacePath;
 		if (!VSCodeWorkspacePath.IsEmpty())
 		{
-			Params = FString::Printf(TEXT("\"%s\" %s"), *VSCodeWorkspacePath, *Params);
+			Params = FString::Printf(TEXT("\"%s\" %s"), *(FPaths::ProjectDir() / VSCodeWorkspacePath), *Params);
 		}
 		else if (FAngelscriptManager::ConfigSettings->bOpenFolderOnVSCodeSourceLinks)
 		{
