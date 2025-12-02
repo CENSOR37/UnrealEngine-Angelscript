@@ -3823,8 +3823,6 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 				return false;
 			}
 
-			bc->AddCode(&expr->bc);
-
 			asASSERT(isVarGlobOrMem == 0);
 
 			if (expr->type.dataType.IsReference())
@@ -3832,29 +3830,29 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 				if (!expr->type.dataType.IsPrimitive())
 				{
 					if (!expr->type.dataType.IsObjectHandle())
-						bc->Instr(asBC_RDSPtr);
-					bc->Instr(asBC_PopRPtr);
+						expr->bc.Instr(asBC_RDSPtr);
+					expr->bc.Instr(asBC_PopRPtr);
 				}
-				bc->InstrSHORT(asBC_CpyRtoV8, (short)offset);
+				expr->bc.InstrSHORT(asBC_CpyRtoV8, (short)offset);
 #if AS_REFERENCE_DEBUGGING
-				bc->InstrSHORT(asBC_TrackRef, (short)offset);
+				expr->bc.InstrSHORT(asBC_TrackRef, (short)offset);
 #endif
 			}
 			else if (expr->type.isVariable && expr->type.dataType.IsPrimitive())
 			{
-				bc->InstrSHORT(asBC_PSF, expr->type.stackOffset);
-				bc->Instr(asBC_PopRPtr);
-				bc->InstrSHORT(asBC_CpyRtoV8, (short)offset);
+				expr->bc.InstrSHORT(asBC_PSF, expr->type.stackOffset);
+				expr->bc.Instr(asBC_PopRPtr);
+				expr->bc.InstrSHORT(asBC_CpyRtoV8, (short)offset);
 #if AS_REFERENCE_DEBUGGING
-				bc->InstrSHORT(asBC_TrackRef, (short)offset);
+				expr->bc.InstrSHORT(asBC_TrackRef, (short)offset);
 #endif
 			}
 			else if (expr->type.dataType.IsNonPrimitiveValueType())
 			{
-				bc->Instr(asBC_PopRPtr);
-				bc->InstrSHORT(asBC_CpyRtoV8, (short)offset);
+				expr->bc.Instr(asBC_PopRPtr);
+				expr->bc.InstrSHORT(asBC_CpyRtoV8, (short)offset);
 #if AS_REFERENCE_DEBUGGING
-				bc->InstrSHORT(asBC_TrackRef, (short)offset);
+				expr->bc.InstrSHORT(asBC_TrackRef, (short)offset);
 #endif
 			}
 			else
@@ -3867,6 +3865,10 @@ bool asCCompiler::CompileInitialization(asCScriptNode *node, asCByteCode *bc, co
 				Error(str, node);
 				return false;
 			}
+
+			ProcessDeferredParams(expr);
+
+			bc->AddCode(&expr->bc);
 
 			return false;
 		}
