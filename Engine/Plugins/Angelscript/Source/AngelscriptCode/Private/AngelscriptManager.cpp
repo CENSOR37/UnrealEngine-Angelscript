@@ -42,6 +42,7 @@
 #include "as_builder.h"
 #include "EndAngelscriptHeaders.h"
 
+#include "GameplayTagsSettings.h"
 #include "Engine/Level.h"
 #include "Framework/Application/SlateApplication.h"
 #include "Widgets/SWindow.h"
@@ -239,6 +240,22 @@ void FAngelscriptManager::PreInitialize_GameThread()
 
 	// Allow UASClass to respond to when an actor is spawning, after the components have been created, but before BeginPlay has been called.
 	AActor::OnPostInitializeComponents.AddStatic(&UASClass::OnPostInitializeComponents);
+
+	// in a cooked build, the AS initialisation process will later load UGameplayTagsManager on
+	// another thread, which will load any gameplaytag-containing datatables soft-referenced in
+	// options. Even if you skip the explicit async path in UGameplayTagsManager, this ends up in a
+	// LoadObject() call chain, which in cooked builds ends with LoadPackageInternal() trying to to
+	// load everything async, which isn't supported in non-game threads. Even if we try to load
+	// UGameplayTagsManager() now on the game thread, the tables will be loaded async via that same
+	// chain, and might not be loaded before the next UGameplayTagsManager() load. So we need to
+	// ensure the tables are loaded now, by loading them synchronously. If you're not using
+	// gameplaytag data tables, this should have no cost except for the UGameplayTagsSettings call.
+	// (Running this just above Bind_AddNewGameplayTags() in Bind_FGameplayTag() doesn't work).
+	UGameplayTagsSettings* MutableDefault = GetMutableDefault<UGameplayTagsSettings>();
+	for (FSoftObjectPath DataTablePath : MutableDefault->GameplayTagTableList)
+	{
+		DataTablePath.TryLoad();
+	}
 }
 
 TArray<FString> FAngelscriptManager::MakeAllScriptRoots(bool bOnlyProjectRoot)
