@@ -2170,6 +2170,7 @@ static FName PP_NAME_AdvancedDisplay("AdvancedDisplay");
 static FName PP_NAME_ExposeOnSpawn("ExposeOnSpawn");
 static FName PP_NAME_BindWidget("BindWidget");
 static FName PP_NAME_BindWidgetAnim("BindWidgetAnim");
+static FName PP_NAME_BindWidgetOptional("BindWidgetOptional");
 
 void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, FMacro& Macro)
 {
@@ -2329,6 +2330,15 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 		else if (Spec.Name == PP_NAME_BindWidgetAnim)
 		{
 			PropDesc->Meta.Add(PP_NAME_BindWidgetAnim, TEXT(""));
+			PropDesc->bEditableOnDefaults = false;
+			PropDesc->bEditableOnInstance = false;
+			PropDesc->bBlueprintWritable = false;
+			PropDesc->bBlueprintReadable = true;
+			PropDesc->bTransient = true;
+		}
+		else if (Spec.Name == PP_NAME_BindWidgetOptional)
+		{
+			PropDesc->Meta.Add(PP_NAME_BindWidgetOptional, TEXT(""));
 			PropDesc->bEditableOnDefaults = false;
 			PropDesc->bEditableOnInstance = false;
 			PropDesc->bBlueprintWritable = false;
