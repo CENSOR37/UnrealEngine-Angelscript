@@ -256,8 +256,17 @@ FAngelscriptTypeUsage FAngelscriptTypeUsage::FromProperty(FProperty* Property)
 	if (Property->HasAnyPropertyFlags(CPF_ConstParm) || (Property->AngelscriptPropertyFlags & APF_CppConst) != 0)
 		Usage.bIsConst = true;
 
-	if (Property->HasAnyPropertyFlags(CPF_ReferenceParm) || (Property->AngelscriptPropertyFlags & APF_CppRef) != 0)
-		Usage.bIsReference = true;
+	if ((Property->AngelscriptPropertyFlags & APF_RuntimeGenerated) != 0)
+	{
+		if (Property->HasAnyPropertyFlags(CPF_ReferenceParm))
+			Usage.bIsReference = true;
+	}
+	else
+	{
+		// C++ Properties ignore CPF_ReferenceParm and use the C++ declaration instead, because some functions have it set incorrectly
+		if ((Property->AngelscriptPropertyFlags & APF_CppRef) != 0)
+			Usage.bIsReference = true;
+	}
 
 	return Usage;
 }
