@@ -189,7 +189,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromBPVM(UASFunction* ASFuncti
 					*(void**)VMArgs = Ptr;
 					VMArgs += 2;
 
-					AS_ENSURE(NewWorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+					AS_ENSURE(NewWorldContext != nullptr || ASFunction->bIsWorldContextOptional, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 				}
 				break;
 				case UASFunction::EArgumentVMBehavior::ObjectPointer:
@@ -253,7 +253,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromBPVM(UASFunction* ASFuncti
 			P_GET_OBJECT(UObject, ArgWorldContext);
 			NewWorldContext = ArgWorldContext;
 
-			AS_ENSURE(NewWorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+			AS_ENSURE(NewWorldContext != nullptr || ASFunction->bIsWorldContextOptional, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 		}
 
 		P_FINISH;
@@ -362,7 +362,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromBPVM(UASFunction* ASFuncti
 					FAngelscriptManager::AssignWorldContext(WorldContext);
 					bChangedWorldContext = true;
 
-					AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+					AS_ENSURE(WorldContext != nullptr || ASFunction->bIsWorldContextOptional, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 				}
 			}
 			else if (ASFunction->WorldContextIndex >= 0)
@@ -375,13 +375,18 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromBPVM(UASFunction* ASFuncti
 					FAngelscriptManager::AssignWorldContext(WorldContext);
 					bChangedWorldContext = true;
 
-					AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+					AS_ENSURE(WorldContext != nullptr || ASFunction->bIsWorldContextOptional, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 				}
 			}
 			else
 			{
-				// All static functions need a world context pin right now
-				check(false);
+				// Static function does not have any world context pin
+				if (bInGameThread)
+				{
+					PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
+					FAngelscriptManager::AssignWorldContext(nullptr);
+					bChangedWorldContext = true;
+				}
 			}
 
 			P_FINISH;
@@ -459,14 +464,9 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromParms(UASFunction* ASFunct
 	{
 		UObject* NewWorldContext = nullptr;
 		if (!ASFunction->HasAnyFunctionFlags(FUNC_Static))
-		{
 			NewWorldContext = Object;
-		}
-		else
-		{
-			checkSlow(ASFunction->WorldContextIndex >= 0);
+		else if (ASFunction->WorldContextOffsetInParms >= 0)
 			NewWorldContext = *(UObject**)((SIZE_T)Parms + ASFunction->WorldContextOffsetInParms);
-		}
 
 		FAngelscriptGameThreadScopeWorldContext WorldContext(NewWorldContext);
 		FScriptExecution Execution(FAngelscriptManager::GameThreadTLD);
@@ -539,7 +539,7 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromParms(UASFunction* ASFunct
 					FAngelscriptManager::AssignWorldContext(WorldContext);
 					bChangedWorldContext = true;
 
-					AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+					AS_ENSURE(WorldContext != nullptr || ASFunction->bIsWorldContextOptional, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 				}
 			}
 			else if (ASFunction->WorldContextIndex >= 0)
@@ -552,13 +552,18 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromParms(UASFunction* ASFunct
 					FAngelscriptManager::AssignWorldContext(WorldContext);
 					bChangedWorldContext = true;
 
-					AS_ENSURE(WorldContext != nullptr, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
+					AS_ENSURE(WorldContext != nullptr || ASFunction->bIsWorldContextOptional, TEXT("Null WorldContext passed into static function call '%s'"), *ASFunction->GetName());
 				}
 			}
 			else
 			{
-				// All static functions need a world context pin right now
-				check(false);
+				// Static function does not have any world context pin
+				if (bInGameThread)
+				{
+					PrevWorldContext = (UObject*)FAngelscriptManager::CurrentWorldContext;
+					FAngelscriptManager::AssignWorldContext(nullptr);
+					bChangedWorldContext = true;
+				}
 			}
 
 			Context->Execute();

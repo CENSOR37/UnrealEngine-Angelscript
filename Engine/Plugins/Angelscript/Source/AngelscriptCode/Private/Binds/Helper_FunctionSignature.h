@@ -12,6 +12,7 @@
 #include "as_scriptfunction.h"
 #include "EndAngelscriptHeaders.h"
 
+#if WITH_EDITOR
 static const FName NAME_Signature_ScriptName("ScriptName");
 static const FName NAME_Signature_WorldContext("WorldContext");
 static const FName NAME_Signature_DeterminesOutputType("DeterminesOutputType");
@@ -32,6 +33,7 @@ static const FName NAME_ScriptNoDiscard("ScriptNoDiscard");
 static const FName NAME_ScriptAllowDiscard("ScriptAllowDiscard");
 static const FName NAME_ScriptAllowTemporaryThis("ScriptAllowTemporaryThis");
 static const FName NAME_UnsafeDuringActorConstruction("UnsafeDuringActorConstruction");
+#endif
 
 struct FAngelscriptFunctionSignature
 {

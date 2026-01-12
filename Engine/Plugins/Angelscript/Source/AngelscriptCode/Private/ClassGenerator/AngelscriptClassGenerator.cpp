@@ -143,6 +143,9 @@ FString FAngelscriptClassGenerator::GetUnrealName(bool bIsStruct, const FString&
 
 static const FString STR_Arg_WorldContext(TEXT("WorldContext"));
 static const FName NAME_Arg_WorldContext("WorldContext");
+static const FName NAME_Arg_CallableWithoutWorldContext("CallableWithoutWorldContext");
+static const FName NAME_Arg_OptionalWorldContext("OptionalWorldContext");
+static const FName NAME_Arg_NoWorldContext("NoWorldContext");
 static const FName NAME_Arg_AdvancedDisplay("AdvancedDisplay");
 static const FName NAME_Arg_RequiredParameters("RequiredParameters");
 void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& ClassData)
@@ -3374,7 +3377,13 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 				}
 			}
 
-			if (ParamIndex == -1)
+			if (ParamIndex == -1 && FunctionDesc->Meta.Contains(NAME_Arg_NoWorldContext))
+			{
+				NewFunction->WorldContextIndex = -1;
+				NewFunction->bIsWorldContextGenerated = false;
+				NewFunction->bHasWorldContext = false;
+			}
+			else if (ParamIndex == -1)
 			{
 				// No existing world context, generate a fake one
 				FAngelscriptArgumentDesc ArgDesc;
@@ -3391,12 +3400,17 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 
 				NewFunction->WorldContextIndex = FunctionDesc->Arguments.Num();
 				NewFunction->bIsWorldContextGenerated = true;
+				NewFunction->bHasWorldContext = true;
 			}
 			else
 			{
 				NewFunction->WorldContextIndex = ParamIndex;
 				NewFunction->bIsWorldContextGenerated = false;
+				NewFunction->bHasWorldContext = true;
 			}
+
+			if (FunctionDesc->Meta.Contains(NAME_Arg_CallableWithoutWorldContext) || FunctionDesc->Meta.Contains(NAME_Arg_OptionalWorldContext))
+				NewFunction->bIsWorldContextOptional = true;
 		}
 
 		// Add properties to the function for all arguments
@@ -4967,6 +4981,13 @@ void FAngelscriptClassGenerator::FinalizeActorClass(FModuleData& ModuleData, TSh
 					CheckClass = Cast<UASClass>(CheckClass->GetSuperClass());
 					if (CheckClass != nullptr)
 						EnsureClassFinalized(CheckClass);
+				}
+
+				if (OtherRoot.IsEmpty())
+				{
+					UActorComponent* CppRootComp = ClassDesc->CodeSuperClass->GetDefaultObject<AActor>()->GetRootComponent();
+					if (CppRootComp != nullptr)
+						OtherRoot = CppRootComp->GetName();
 				}
 
 				if (!OtherRoot.IsEmpty())

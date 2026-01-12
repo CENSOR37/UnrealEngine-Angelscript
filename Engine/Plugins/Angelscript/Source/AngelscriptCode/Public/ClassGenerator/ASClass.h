@@ -169,7 +169,10 @@ public:
 		}
 	};
 
+	bool bHasWorldContext = false;
 	bool bIsWorldContextGenerated = false;
+	bool bIsWorldContextOptional = false;
+
 	bool bIsNoOp = false;
 	int32 WorldContextOffsetInParms = -1;
 	int32 WorldContextIndex = -1;
