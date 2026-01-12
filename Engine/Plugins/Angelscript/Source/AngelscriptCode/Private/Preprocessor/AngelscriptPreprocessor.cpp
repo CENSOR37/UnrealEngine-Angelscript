@@ -3787,6 +3787,73 @@ void FAngelscriptPreprocessor::CondenseFromChunks(FFile& File)
 	}
 }
 
+bool FAngelscriptPreprocessor::ShallowCheckIsInComment(const FString& Content, int Offset)
+{
+	// This is a very limited check if a particular offset is within a comment or not,
+	// it will not catch all cases, but should avoid issues from the most common ones
+
+	// Find the start of the line
+	int LineStart = Offset;
+	while (LineStart > 0)
+	{
+		if (Content[LineStart] == '\n')
+			break;
+		LineStart -= 1;
+	}
+
+	bool bIsEscaped = false;
+	bool bIsInString = false;
+	bool bIsInChar = false;
+	bool bIsBlockComment = false;
+
+	// Forward search for comments and string literals
+	for (int CharIndex = LineStart; CharIndex < Offset; ++CharIndex)
+	{
+		int64 Chr = Content[CharIndex];
+		if (Chr == '\\' && (bIsInString || bIsInChar) && !bIsEscaped)
+		{
+			bIsEscaped = true;
+			continue;
+		}
+
+		if (Chr == '"' && !bIsEscaped)
+		{
+			bIsInString = !bIsInString;
+		}
+		else if (Chr == '\'' && !bIsEscaped)
+		{
+			bIsInChar = !bIsInChar;
+		}
+		else if (Chr == '/' && !bIsInString && !bIsInChar)
+		{
+			if (CharIndex > LineStart && Content[CharIndex-1] == '/')
+			{
+				// Line comment, can return immediately
+				return true;
+			}
+			else if (bIsBlockComment && CharIndex > LineStart && Content[CharIndex-1] == '*')
+			{
+				// End of block comment
+				bIsBlockComment = false;
+			}
+			else if (!bIsBlockComment && CharIndex+1 < Offset && Content[CharIndex+1] == '*')
+			{
+				// Start of block comment
+				bIsBlockComment = true;
+			}
+		}
+		else if (Chr == '#' && !bIsBlockComment && !bIsInString && !bIsInChar)
+		{
+			// Pre-processor directive, ignore the rest of the line
+			return true;
+		}
+
+		bIsEscaped = false;
+	}
+
+	return bIsInString || bIsBlockComment;
+}
+
 void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 {
 	static const FRegexPattern RangeBasedForPattern(TEXT("for(\\s*)\\(([^:;{]*):([^:;{\n][^;{\n]*)\\)(\\s*)(\\{|.*;)"));
@@ -3798,6 +3865,8 @@ void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 	while (MatchFor.FindNext())
 	{
 		int32 ForStart = MatchFor.GetMatchBeginning();
+		if (ShallowCheckIsInComment(File.ProcessedCode, ForStart))
+			continue;
 		if (ForStart > PrevPosition)
 			NewCode += File.ProcessedCode.Mid(PrevPosition, ForStart - PrevPosition);
 
@@ -3889,11 +3958,14 @@ void FAngelscriptPreprocessor::PostProcessLiteralAssets(FFile& File)
 
 	while (MatchSettings.FindNext())
 	{
-		int32 ForStart = MatchSettings.GetMatchBeginning();
-		if (ForStart > PrevPosition)
+		int32 AssetStart = MatchSettings.GetMatchBeginning();
+		if (ShallowCheckIsInComment(File.ProcessedCode, AssetStart))
+			continue;
+
+		if (AssetStart > PrevPosition)
 		{
 			NewCode.Reserve(File.ProcessedCode.Len() + 500);
-			NewCode += File.ProcessedCode.Mid(PrevPosition, ForStart - PrevPosition);
+			NewCode += File.ProcessedCode.Mid(PrevPosition, AssetStart - PrevPosition);
 		}
 
 		FString AssetName = MatchSettings.GetCaptureGroup(1);

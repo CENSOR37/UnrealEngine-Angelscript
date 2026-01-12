@@ -244,5 +244,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptPreprocessor
 	FString GetPushArgumentSuffix(const FString& Type);
 	int GetLineNumberFromCodeOffset(const FString& Code, int Offset);
 
+	bool ShallowCheckIsInComment(const FString& Content, int Offset);
+
 	UAngelscriptSettings* ConfigSettings;
 };
