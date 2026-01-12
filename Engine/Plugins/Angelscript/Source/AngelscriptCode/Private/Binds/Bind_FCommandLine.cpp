@@ -7,7 +7,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCommandLine(FAngelscriptBinds
 {
 	FAngelscriptBinds::FNamespace ns("FCommandLine");
 
-	FAngelscriptBinds::BindGlobalFunction("FString Get()", []()
+	FAngelscriptBinds::BindGlobalFunction("FString Get() no_discard", []()
 	{
 		return FString(FCommandLine::Get());
 	});

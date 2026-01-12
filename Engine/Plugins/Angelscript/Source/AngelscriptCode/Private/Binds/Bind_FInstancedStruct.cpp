@@ -97,7 +97,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FInstancedStruct(
 	{
 		auto FAngelscriptAnyStructParameter_ = FAngelscriptBinds::ExistingClass("FAngelscriptAnyStructParameter");
 		FAngelscriptAnyStructParameter_.ImplicitConstructor("void f(const ?&in Struct)", FUNC(FAngelscriptInstancedStructHelpers::ImplicitConstructAnyStruct));
+		FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 		FAngelscriptAnyStructParameter_.ImplicitConstructor("void f(const FInstancedStruct& Struct)", FUNC(FAngelscriptInstancedStructHelpers::ImplicitConstructAnyStructFromInstancedStruct));
+		FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 		auto FInstancedStruct_ = FAngelscriptBinds::ExistingClass("FInstancedStruct");
 
@@ -110,11 +112,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FInstancedStruct(
 		FInstancedStruct_.Method("void InitializeAs(const UScriptStruct StructType)", FUNC(FAngelscriptInstancedStructHelpers::InitializeAs_Default));
 		SCRIPT_BIND_DOCUMENTATION("Default initializes a struct of this type")
 
-		FInstancedStruct_.Method("const FScriptStructWildcard& Get(const UScriptStruct StructType) const", FUNC(FAngelscriptInstancedStructHelpers::GetMemory));
+		FInstancedStruct_.Method("const FScriptStructWildcard& Get(const UScriptStruct StructType) const no_discard", FUNC(FAngelscriptInstancedStructHelpers::GetMemory));
 		SCRIPT_BIND_DOCUMENTATION("Returns struct data of a particular type. Throws an exception if the instanced struct does not contain a struct of this type.");
 		FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(0);
 
-		FInstancedStruct_.Method("FScriptStructWildcard& GetMutable(const UScriptStruct StructType)", FUNC(FAngelscriptInstancedStructHelpers::GetMemory));
+		FInstancedStruct_.Method("FScriptStructWildcard& GetMutable(const UScriptStruct StructType) no_discard", FUNC(FAngelscriptInstancedStructHelpers::GetMemory));
 		SCRIPT_BIND_DOCUMENTATION("Returns struct data of a particular type. Throws an exception if the instanced struct does not contain a struct of this type.");
 		FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(0);
 
@@ -170,7 +172,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FInstancedStruct(
 		{
 			FAngelscriptBinds::FNamespace ns("FInstancedStruct");
 
-			FAngelscriptBinds::BindGlobalFunction("FInstancedStruct Make(const ?&in Struct)", FUNC(FAngelscriptInstancedStructHelpers::Make));
+			FAngelscriptBinds::BindGlobalFunction("FInstancedStruct Make(const ?&in Struct) no_discard", FUNC(FAngelscriptInstancedStructHelpers::Make));
 			SCRIPT_BIND_DOCUMENTATION("Creates a new FInstancedStruct from struct.")
 		}
 	});

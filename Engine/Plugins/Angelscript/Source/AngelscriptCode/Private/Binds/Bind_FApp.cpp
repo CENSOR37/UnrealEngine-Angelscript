@@ -8,8 +8,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FApp((int32)FAngelscriptBinds:
 {
 	{
 		FAngelscriptBinds::FNamespace ns("FApp");
-		FAngelscriptBinds::BindGlobalFunction("bool CanEverRender()", FUNC_TRIVIAL(FApp::CanEverRender));
+		FAngelscriptBinds::BindGlobalFunction("bool CanEverRender() no_discard", FUNC_TRIVIAL(FApp::CanEverRender));
 		
-		FAngelscriptBinds::BindGlobalFunction("FString GetProjectName()", []{return FString(FApp::GetProjectName());});
+		FAngelscriptBinds::BindGlobalFunction("FString GetProjectName() no_discard", []{return FString(FApp::GetProjectName());});
 	}
 });

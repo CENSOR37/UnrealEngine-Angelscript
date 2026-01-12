@@ -173,8 +173,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOr
 	FVector_.Method("FVector opAddAssign(const FVector& Other)", METHODPR_TRIVIAL(FVector, FVector, operator+=, (const FVector&)));
 	FVector_.Method("FVector opSubAssign(const FVector& Other)", METHODPR_TRIVIAL(FVector, FVector, operator-=, (const FVector&)));
 
-	FVector_.Method("float64& opIndex(int32 Index)", METHODPR_TRIVIAL(double&, FVector, operator[], (int32)));
-	FVector_.Method("float64 opIndex(int32 Index) const", METHODPR_TRIVIAL(double, FVector, operator[], (int32) const));
+	FVector_.Method("float64& opIndex(int32 Index) no_discard", METHODPR_TRIVIAL(double&, FVector, operator[], (int32)));
+	FVector_.Method("float64 opIndex(int32 Index) const no_discard", METHODPR_TRIVIAL(double, FVector, operator[], (int32) const));
 
 	FVector_.Method("bool opEquals(const FVector& Other) const", METHODPR_TRIVIAL(bool, FVector, operator==, (const FVector&) const));
 	FVector_.Method("bool Equals(const FVector& Other, float64 Tolerance = KINDA_SMALL_NUMBER) const", METHOD_TRIVIAL(FVector, Equals));

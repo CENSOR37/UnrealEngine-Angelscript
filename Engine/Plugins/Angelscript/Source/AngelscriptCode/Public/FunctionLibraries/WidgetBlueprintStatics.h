@@ -32,7 +32,7 @@ class UAngelscriptWidgetMixinLibrary : public UObject
 public:
 
 	UFUNCTION(ScriptCallable, Meta = (WorldContext = "WorldContextObject"))
-	static const FWidgetTransform& GetRenderTransform(UWidget* Widget)
+	static const FWidgetTransform& GetRenderTransform(const UWidget* Widget)
 	{
 		return Widget->GetRenderTransform();
 	}

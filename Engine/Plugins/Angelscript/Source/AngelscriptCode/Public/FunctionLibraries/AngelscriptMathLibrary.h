@@ -55,7 +55,7 @@ public:
 		return Result.Rotator();
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static FTransform TInterpTo(const FTransform& Current, const FTransform& Target, float DeltaTime, float InterpSpeed)
 	{
 		if (InterpSpeed <= 0.f)
@@ -76,7 +76,7 @@ public:
 		return Result;
 	}
 
-	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial, ScriptNoDiscard))
 	static bool LineBoxIntersection(const FBox& Box, const FVector& Start, const FVector& End)
 	{
 		return FMath::LineBoxIntersection(Box, Start, End, End - Start);

@@ -197,7 +197,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOr
 		return Left + Right;
 	});
 
-	FString_.Method("int16& opIndex(int32 Index)", [](FString& String, int32 Index) -> TCHAR&
+	FString_.Method("int16& opIndex(int32 Index) no_discard", [](FString& String, int32 Index) -> TCHAR&
 	{
 		if (!String.IsValidIndex(Index))
 		{
@@ -209,7 +209,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FString(FAngelscriptBinds::EOr
 		return String[Index];
 	});
 
-	FString_.Method("const int16& opIndex(int32 Index) const", [](const FString& String, int32 Index) -> const TCHAR&
+	FString_.Method("const int16& opIndex(int32 Index) const no_discard", [](const FString& String, int32 Index) -> const TCHAR&
 	{
 		if (!String.IsValidIndex(Index))
 		{
@@ -1235,19 +1235,19 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FString_Conversion((int32)FAng
 		FAngelscriptBinds::BindGlobalGenericFunction("FString Format(const FString& Format, const ?& Arg0, const ?& Arg1, const ?& Arg2, const ?& Arg3, const ?& Arg4) no_discard", &Generic_FormatString);
 
 		// Format specifiers
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int32 Value, const FString& Specifier)", AS_CALLER((&ApplyFormatInteger<int32, false, uint32>)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint32 Value, const FString& Specifier)", AS_CALLER((&ApplyFormatInteger<uint32, true, uint32>)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int64 Value, const FString& Specifier)", AS_CALLER((&ApplyFormatInteger<int64, false, uint64>)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint64 Value, const FString& Specifier)", AS_CALLER((&ApplyFormatInteger<uint64, true, uint64>)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int16 Value, const FString& Specifier)", AS_CALLER((&ApplyFormatInteger<int16, false, uint16>)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint16 Value, const FString& Specifier)", AS_CALLER((&ApplyFormatInteger<uint16, true, uint16>)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int8 Value, const FString& Specifier)", AS_CALLER((&ApplyFormatInteger<int8, false, uint8>)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint8 Value, const FString& Specifier)", AS_CALLER((&ApplyFormatInteger<uint8, true, uint8>)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(bool Value, const FString& Specifier)", AS_CALLER((&ApplyFormatBool)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(float32 Value, const FString& Specifier)", AS_CALLER((&ApplyFormatFloat<float>)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(float64 Value, const FString& Specifier)", AS_CALLER((&ApplyFormatFloat<double>)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(const FString& Value, const FString& Specifier)", AS_CALLER((&ApplyFormatString)));
-		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(const ?& Value, const FString& Specifier)", AS_CALLER((&ApplyFormat)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int32 Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatInteger<int32, false, uint32>)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint32 Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatInteger<uint32, true, uint32>)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int64 Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatInteger<int64, false, uint64>)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint64 Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatInteger<uint64, true, uint64>)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int16 Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatInteger<int16, false, uint16>)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint16 Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatInteger<uint16, true, uint16>)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(int8 Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatInteger<int8, false, uint8>)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(uint8 Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatInteger<uint8, true, uint8>)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(bool Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatBool)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(float32 Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatFloat<float>)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(float64 Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatFloat<double>)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(const FString& Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormatString)));
+		FAngelscriptBinds::BindGlobalFunction("FString ApplyFormat(const ?& Value, const FString& Specifier) no_discard", AS_CALLER((&ApplyFormat)));
 	}
 
 	FString_.Method("FString opAdd(const ?& Value) const",

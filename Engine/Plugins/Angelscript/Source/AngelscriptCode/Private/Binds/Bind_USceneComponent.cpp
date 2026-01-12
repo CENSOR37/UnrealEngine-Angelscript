@@ -24,8 +24,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_USceneComponent_Base((int32)FA
 {
 	auto USceneComponent_ = FAngelscriptBinds::ExistingClass("USceneComponent");
 
-	USceneComponent_.Method("USceneComponent GetChildComponentByClass(TSubclassOf<USceneComponent> ComponentClass)",
-		[](USceneComponent* ParentComp, TSubclassOf<USceneComponent> ComponentClass) -> USceneComponent*
+	USceneComponent_.Method("USceneComponent GetChildComponentByClass(TSubclassOf<USceneComponent> ComponentClass) const",
+		[](const USceneComponent* ParentComp, TSubclassOf<USceneComponent> ComponentClass) -> USceneComponent*
 	{
 		if (ComponentClass == nullptr)
 			return nullptr;

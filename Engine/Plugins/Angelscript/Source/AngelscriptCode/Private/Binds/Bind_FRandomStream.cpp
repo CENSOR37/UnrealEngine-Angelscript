@@ -33,16 +33,19 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRandomStream(FAngelscriptBind
 	{
 		new(Address) FRandomStream();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FRandomStream_.Constructor("void f(int32 InSeed)", [](FRandomStream* Address, int32 InSeed)
 	{
 		new(Address) FRandomStream(InSeed);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FRandomStream_.Constructor("void f(uint32 InSeed)", [](FRandomStream* Address, uint32 InSeed)
 	{
 		new(Address) FRandomStream((int32)InSeed);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FRandomStream_.Method("void Initialize(int32 InSeed)", METHODPR_TRIVIAL(void, FRandomStream, Initialize, (int32)));
 	FRandomStream_.Method("void Initialize(uint32 InSeed)", METHODPR_TRIVIAL(void, FRandomStream, Initialize, (int32)));

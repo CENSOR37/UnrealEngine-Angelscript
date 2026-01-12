@@ -437,10 +437,13 @@ void DeclareDelegate(UDelegateFunction* Function)
 	FBindFlags BindFlags;
 	auto Delegate_ = FAngelscriptBinds::ValueClass<FScriptDelegate>(Decl, BindFlags);
 	Delegate_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Construct));
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+
 	Delegate_.Destructor("void f()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Destruct));
 
 	FString CopyDecl = FString::Printf(TEXT("void f(const %s& Other)"), *Decl);
 	Delegate_.Constructor(CopyDecl, FUNC_TRIVIAL(FAngelscriptDelegateOperations::CopyConstruct));
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *Decl, *Decl);
 	Delegate_.Method(AssignDecl, FUNC_TRIVIAL(FAngelscriptDelegateOperations::Assign));
@@ -618,6 +621,7 @@ void DeclareDelegateOperations(UDelegateFunction* Function)
 	Delegate_.Constructor("void f(UObject Object, const FName& FunctionName)", FUNC(FAngelscriptDelegateOperations::ConstructFromFunction), Ops);
 	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	Delegate_.Method("void BindUFunction(UObject Object, const FName& FunctionName)", FUNC(FAngelscriptDelegateOperations::BindUFunction), Ops);
 	FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
@@ -1021,11 +1025,14 @@ void DeclareMulticastDelegate(UDelegateFunction* Function)
 
 	auto Delegate_ = FAngelscriptBinds::ValueClass<FMulticastScriptDelegate>(Decl, FBindFlags());
 	Delegate_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Construct));
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+
 	Delegate_.Destructor("void f()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Destruct));
 
 	FString CopyDecl = FString::Printf(TEXT("void f(const %s& Other)"), *Decl);
 	Delegate_.Constructor(CopyDecl, FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::CopyConstruct));
 	FAngelscriptBinds::SetPreviousBindUnsafeDuringConstruction(true);
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FString AssignDecl = FString::Printf(TEXT("%s& opAssign(const %s& Other)"), *Decl, *Decl);
 	Delegate_.Method(AssignDecl, FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Assign));
@@ -1389,9 +1396,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelsc
 	FAngelscriptType::DelegateTypeInfo = Delegate_.GetTypeInfo();
 
 	Delegate_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Construct));
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+
 	Delegate_.Destructor("void f()", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Destruct));
 
 	Delegate_.Constructor("void f(const _FScriptDelegate& Other)", FUNC_TRIVIAL(FAngelscriptDelegateOperations::CopyConstruct));
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+
 	Delegate_.Method("_FScriptDelegate& opAssign(const _FScriptDelegate& Other)", FUNC_TRIVIAL(FAngelscriptDelegateOperations::Assign));
 
 	Delegate_.Method("bool IsBound() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::IsBound));
@@ -1404,7 +1415,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Delegate_Declarations(FAngelsc
 	MulticastDelegate_.Destructor("void f()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Destruct));
 
 	MulticastDelegate_.Constructor("void f(const _FMulticastScriptDelegate& Other)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::CopyConstruct));
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+
 	MulticastDelegate_.Method("_FMulticastScriptDelegate& opAssign(const _FMulticastScriptDelegate& Other)", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Assign));
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	MulticastDelegate_.Method("bool IsBound() const", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::IsBound));
 	MulticastDelegate_.Method("void Clear()", FUNC_TRIVIAL(FAngelscriptMulticastDelegateOperations::Clear));
@@ -1440,6 +1454,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::E
 	Delegate_.Method("void __Internal_BindUFunction(UObject Object, const FName& FunctionName, UDelegateFunction Signature)", FUNC(FAngelscriptDelegateOperations::BindUFunction_Signature));
 
 	Delegate_.Constructor("void f(UObject Object, const FName& FunctionName, UDelegateFunction Signature)", FUNC(FAngelscriptDelegateOperations::ConstructFromFunction_Signature));
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+
 	Delegate_.Method("UObject GetUObject() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::GetUObject));
 	Delegate_.Method("FName GetFunctionName() const", FUNC_TRIVIAL(FAngelscriptDelegateOperations::GetFunctionName));
 });

@@ -47,7 +47,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Subsystems((int32)FAngelscript
 		{
 			if (FAngelscriptManager::bUseEditorScripts)
 			{
-				FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get()"),
+				FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get() no_discard"),
 					[]() -> UEditorSubsystem*
 					{
 						UClass* SubsystemClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
@@ -59,7 +59,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Subsystems((int32)FAngelscript
 #endif
 		if (Class->IsChildOf(UEngineSubsystem::StaticClass()))
 		{
-			FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get()"),
+			FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get() no_discard"),
 			[]() -> UEngineSubsystem*
 			{
 				UClass* SubsystemClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
@@ -68,7 +68,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Subsystems((int32)FAngelscript
 		}
 		else if (Class->IsChildOf(UGameInstanceSubsystem::StaticClass()))
 		{
-			FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get()"),
+			FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get() no_discard"),
 			[]() -> UGameInstanceSubsystem*
 			{
 				UClass* SubsystemClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
@@ -84,7 +84,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Subsystems((int32)FAngelscript
 		}
 		else if (Class->IsChildOf(UWorldSubsystem::StaticClass()))
 		{
-			FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get()"),
+			FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get() no_discard"),
 			[]() -> UWorldSubsystem*
 			{
 				UClass* SubsystemClass = FAngelscriptManager::GetCurrentFunctionUserData<UClass>();
@@ -98,7 +98,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Subsystems((int32)FAngelscript
 #if !WITH_ANGELSCRIPT_HAZE
 		else if (Class->IsChildOf(ULocalPlayerSubsystem::StaticClass()))
 		{
-			FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get(ULocalPlayer LocalPlayer)"),
+			FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get(ULocalPlayer LocalPlayer) no_discard"),
 			[](ULocalPlayer* LocalPlayer) -> ULocalPlayerSubsystem*
 			{
 				if (LocalPlayer == nullptr)
@@ -107,7 +107,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Subsystems((int32)FAngelscript
 				return LocalPlayer->GetSubsystemBase(SubsystemClass);
 			}, Class);
 
-			FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get(APlayerController LocalPlayer)"),
+			FAngelscriptBinds::BindGlobalFunction(ClassName + TEXT(" Get(APlayerController LocalPlayer) no_discard"),
 			[](APlayerController* PlayerController) -> ULocalPlayerSubsystem*
 			{
 				if (PlayerController == nullptr)

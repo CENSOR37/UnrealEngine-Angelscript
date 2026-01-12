@@ -23,6 +23,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMemoryReader([]
 		reader->SetByteSwapping(ForceByteSwapping);
 		return reader;
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	bind.Method("int TotalSize() const", [](FMemoryReader* reader) -> int 
 	{
@@ -54,77 +55,77 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMemoryReader([]
 		reader->Seek(reader->Tell() + Count);
 	});
 
-	bind.Method("int8 ReadInt8()", [](FMemoryReader* reader) -> int8
+	bind.Method("int8 ReadInt8() no_discard", [](FMemoryReader* reader) -> int8
 	{
 		int8 Result;
 		*reader << Result;
 		return Result;
 	});
 
-	bind.Method("uint8 ReadUInt8()", [](FMemoryReader* reader) -> uint8
+	bind.Method("uint8 ReadUInt8() no_discard", [](FMemoryReader* reader) -> uint8
 	{
 		uint8 Result;
 		*reader << Result;
 		return Result;
 	});
 
-	bind.Method("int16 ReadInt16()", [](FMemoryReader* reader) -> int16
+	bind.Method("int16 ReadInt16() no_discard", [](FMemoryReader* reader) -> int16
 	{
 		int16 Result;
 		*reader << Result;
 		return Result;
 	});
 
-	bind.Method("uint16 ReadUInt16()", [](FMemoryReader* reader) -> uint16
+	bind.Method("uint16 ReadUInt16() no_discard", [](FMemoryReader* reader) -> uint16
 	{
 		uint16 Result;
 		*reader << Result;
 		return Result;
 	});
 
-	bind.Method("int32 ReadInt32()", [](FMemoryReader* reader) -> int32
+	bind.Method("int32 ReadInt32() no_discard", [](FMemoryReader* reader) -> int32
 	{
 		int32 Result;
 		*reader << Result;
 		return Result;
 	});
 
-	bind.Method("uint32 ReadUInt32()", [](FMemoryReader* reader) -> uint32
+	bind.Method("uint32 ReadUInt32() no_discard", [](FMemoryReader* reader) -> uint32
 	{
 		uint32 Result;
 		*reader << Result;
 		return Result;
 	});
 
-	bind.Method("int64 ReadInt64()", [](FMemoryReader* reader) -> int64
+	bind.Method("int64 ReadInt64() no_discard", [](FMemoryReader* reader) -> int64
 	{
 		int64 Result;
 		*reader << Result;
 		return Result;
 	});
 
-	bind.Method("uint64 ReadUInt64()", [](FMemoryReader* reader) -> uint64
+	bind.Method("uint64 ReadUInt64() no_discard", [](FMemoryReader* reader) -> uint64
 	{
 		uint64 Result;
 		*reader << Result;
 		return Result;
 	});
 
-	bind.Method("float32 ReadFloat()", [](FMemoryReader* reader) -> float
+	bind.Method("float32 ReadFloat() no_discard", [](FMemoryReader* reader) -> float
 	{
 		float Result;
 		*reader << Result;
 		return Result;
 	});
 
-	bind.Method("float64 ReadDouble()", [](FMemoryReader* reader) -> double
+	bind.Method("float64 ReadDouble() no_discard", [](FMemoryReader* reader) -> double
 	{
 		double Result;
 		*reader << Result;
 		return Result;
 	});
 
-	bind.Method("TArray<uint8> ReadBytes(int Count)", [](FMemoryReader* reader, int Count) -> TArray<uint8>
+	bind.Method("TArray<uint8> ReadBytes(int Count) no_discard", [](FMemoryReader* reader, int Count) -> TArray<uint8>
 	{
 		TArray<uint8> Result;
 		Result.SetNumUninitialized(Count);
@@ -132,7 +133,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMemoryReader([]
 		return Result;
 	});
 
-	bind.Method("FString ReadAnsiString(int Count)", [](FMemoryReader* reader, int Count) -> FString
+	bind.Method("FString ReadAnsiString(int Count) no_discard", [](FMemoryReader* reader, int Count) -> FString
 	{
 		TArray<ANSICHAR> Buffer;
 		Buffer.SetNumUninitialized(Count);

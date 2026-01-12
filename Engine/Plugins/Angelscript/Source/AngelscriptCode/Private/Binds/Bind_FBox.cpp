@@ -37,6 +37,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox(FAngelscriptBinds::EOrder
 	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FBox_, "FBox", "ForceInit");
 
+	FBox_.Method("FBox& opAssign(const FBox& Other)", METHODPR_TRIVIAL(FBox&, FBox, operator=, (const FBox&)));
 	FBox_.Method("FBox opAdd(const FBox& Other) const", METHODPR_TRIVIAL(FBox, FBox, operator+, (const FBox&) const));
 	FBox_.Method("FBox& opAddAssign(const FBox& Other)", METHODPR_TRIVIAL(FBox&, FBox, operator+=, (const FBox&)));
 	FBox_.Method("bool opEquals(const FBox& Other) const", METHODPR_TRIVIAL(bool, FBox, operator==, (const FBox&) const));
@@ -70,7 +71,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::E
 	FBox_.Property("bool IsValid", &FBox::IsValid);
 	FBox_.Method("FBox opAdd(const FVector& Other) const", METHODPR_TRIVIAL(FBox, FBox, operator+, (const FVector&) const));
 	FBox_.Method("FBox& opAddAssign(const FVector& Other)", METHODPR_TRIVIAL(FBox&, FBox, operator+=, (const FVector&)));
-	FBox_.Method("FVector& opIndex(int32 Index)", METHODPR_TRIVIAL(FVector&, FBox, operator[], (int32)));
+	FBox_.Method("FVector& opIndex(int32 Index) no_discard", METHODPR_TRIVIAL(FVector&, FBox, operator[], (int32)));
 	FBox_.Method("FVector GetCenter() const", METHOD_TRIVIAL(FBox, GetCenter));
 	FBox_.Method("FVector GetExtent() const", METHOD_TRIVIAL(FBox, GetExtent));
 	FBox_.Method("float64 GetVolume() const", METHOD_TRIVIAL(FBox, GetVolume));

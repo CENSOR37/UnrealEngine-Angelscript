@@ -82,7 +82,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FIntVector(FAngelscriptBinds::
 	FIntVector_.Method("FIntVector opAddAssign(const FIntVector& Other)", METHODPR_TRIVIAL(FIntVector&, FIntVector, operator+=, (const FIntVector&)));
 	FIntVector_.Method("FIntVector opSubAssign(const FIntVector& Other)", METHODPR_TRIVIAL(FIntVector&, FIntVector, operator-=, (const FIntVector&)));
 
-	FIntVector_.Method("const int32& opIndex(int32 Index)", METHODPR_TRIVIAL(int32&, FIntVector, operator[], (const int32)));
+	FIntVector_.Method("const int32& opIndex(int32 Index) no_discard", METHODPR_TRIVIAL(int32&, FIntVector, operator[], (const int32)));
 
 	FIntVector_.Method("bool opEquals(const FIntVector& Other) const", METHODPR_TRIVIAL(bool, FIntVector, operator==, (const FIntVector&) const));
 

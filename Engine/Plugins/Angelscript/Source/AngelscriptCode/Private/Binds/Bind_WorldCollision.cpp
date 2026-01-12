@@ -53,6 +53,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTraceHandle(FAngelscriptBinds
 	{
 		new(Address) FTraceHandle();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTraceHandle_, "FTraceHandle");
 
 	FTraceHandle_.Constructor("void f(uint64 InHandle)", [](FTraceHandle* Address, uint64 InHandle)
@@ -60,6 +61,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTraceHandle(FAngelscriptBinds
 		FTraceHandle* TraceHandle = new(Address) FTraceHandle();
 		TraceHandle->_Handle = InHandle;
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTraceHandle_, "FTraceHandle");
 
 	FTraceHandle_.Method("bool opEquals(const FTraceHandle& Other) const", METHODPR_TRIVIAL(bool, FTraceHandle, operator==, (const FTraceHandle&) const));
@@ -466,7 +468,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AsyncTraces((int32)FAngelscrip
 			return WorldCollision::GetWorld()->QueryOverlapData(Handle, OutData);
 		});
 
-	FAngelscriptBinds::BindGlobalFunction("bool IsTraceHandleValid(const FTraceHandle& Handle, bool bOverlapTrace)", [](const FTraceHandle& Handle, bool bOverlapTrace) -> bool
+	FAngelscriptBinds::BindGlobalFunction("bool IsTraceHandleValid(const FTraceHandle& Handle, bool bOverlapTrace) no_discard", [](const FTraceHandle& Handle, bool bOverlapTrace) -> bool
 		{
 			return WorldCollision::GetWorld()->IsTraceHandleValid(Handle, bOverlapTrace);
 		});

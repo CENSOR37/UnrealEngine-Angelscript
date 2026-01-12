@@ -17,7 +17,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FPlatformMisc((int32)FAngelscr
 			FPlatformMisc::RequestExit(Force, *CallSite);
 		});
 		FAngelscriptBinds::BindGlobalFunction(
-			"FString GetEnvironmentVariable(const FString& VariableName)",
+			"FString GetEnvironmentVariable(const FString& VariableName) no_discard",
 			[](const FString& VariableName) {
 				return FPlatformMisc::GetEnvironmentVariable(*VariableName);
 			}

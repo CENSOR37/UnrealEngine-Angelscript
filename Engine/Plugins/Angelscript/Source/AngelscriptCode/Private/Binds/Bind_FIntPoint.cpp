@@ -80,7 +80,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FIntPoint(FAngelscriptBinds::E
 	FIntPoint_.Method("FIntPoint opAddAssign(const FIntPoint& Other)", METHODPR_TRIVIAL(FIntPoint&, FIntPoint, operator+=, (const FIntPoint&)));
 	FIntPoint_.Method("FIntPoint opSubAssign(const FIntPoint& Other)", METHODPR_TRIVIAL(FIntPoint&, FIntPoint, operator-=, (const FIntPoint&)));
 
-	FIntPoint_.Method("const int32& opIndex(int32 Index)", METHODPR_TRIVIAL(int32&, FIntPoint, operator[], (const int32)));
+	FIntPoint_.Method("const int32& opIndex(int32 Index) no_discard", METHODPR_TRIVIAL(int32&, FIntPoint, operator[], (const int32)));
 
 	FIntPoint_.Method("bool opEquals(const FIntPoint& Other) const", METHODPR_TRIVIAL(bool, FIntPoint, operator==, (const FIntPoint&) const));
 

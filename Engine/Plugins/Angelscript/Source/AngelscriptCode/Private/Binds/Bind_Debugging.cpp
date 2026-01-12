@@ -204,13 +204,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Debugging([]
 		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Message));
 	});
 
-	FAngelscriptBinds::BindGlobalFunction("TArray<FString> GetAngelscriptCallstack()",
+	FAngelscriptBinds::BindGlobalFunction("TArray<FString> GetAngelscriptCallstack() no_discard",
 	[]() -> TArray<FString>
 	{
 		return FAngelscriptManager::Get().GetAngelscriptCallstack();
 	});
 
-	FAngelscriptBinds::BindGlobalFunction("FString FormatAngelscriptCallstack()",
+	FAngelscriptBinds::BindGlobalFunction("FString FormatAngelscriptCallstack() no_discard",
 	[]() -> FString
 	{
 		return FAngelscriptManager::Get().FormatAngelscriptCallstack();

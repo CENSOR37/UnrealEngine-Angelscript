@@ -285,14 +285,17 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 	{
 		new (SlateColor) FSlateColor(Color);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	FSlateColor_.ImplicitConstructor("void f(const FColor& InColor)", [](FSlateColor* SlateColor, const FColor& Color)
 	{
 		new (SlateColor) FSlateColor(Color);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	FSlateColor_.ImplicitConstructor("void f(EStyleColor InColorTableId)", [](FSlateColor* SlateColor, EStyleColor Color)
 	{
 		new (SlateColor) FSlateColor(Color);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 #if WITH_EDITOR
 	// The GetIsVisible() function is deprecated, but conflicts with IsVisible() due to being treated as a
@@ -311,18 +314,22 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 		else
 			new(Brush) FSlateBrush();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	FSlateBrush_.ImplicitConstructor("void f(const FLinearColor& Color)", [](FSlateBrush* Brush, const FLinearColor& Color)
 	{
 		new(Brush) FSlateColorBrush(Color);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	FSlateBrush_.Constructor("void f(UTexture2D Texture, const FVector2D& ImageSize, const FLinearColor& Tint = FLinearColor::White)",
 	[](FSlateBrush* Brush, UTexture2D* Texture, const FVector2D& ImageSize, const FLinearColor& Tint)
 	{
 		new(Brush) FSlateImageBrush(Texture, FVector2f(ImageSize), Tint);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	FSlateBrush_.Constructor("void f(UMaterialInterface Material, const FVector2D& ImageSize, const FLinearColor& Tint = FLinearColor::White)",
 	[](FSlateBrush* Brush, UMaterialInterface* Material, const FVector2D& ImageSize, const FLinearColor& Tint)
 	{
 		new(Brush) FSlateImageBrush(Material, FVector2f(ImageSize), Tint);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 });

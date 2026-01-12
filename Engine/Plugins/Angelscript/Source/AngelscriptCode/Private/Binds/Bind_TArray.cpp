@@ -1341,11 +1341,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 		return ValidateArrayOperations(TemplateType, ErrorMessage) != nullptr;
 	});
 
-	TArray_.Method("T& opIndex(int __any_implicit_integer Index)", FUNC_NOJIT(FArrayOperations::OpIndex));
+	TArray_.Method("T& opIndex(int __any_implicit_integer Index) no_discard", FUNC_NOJIT(FArrayOperations::OpIndex));
 	SCRIPT_NATIVE_TARRAY_INDEX(TArray_);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("const T& opIndex(int __any_implicit_integer Index) const", FUNC_NOJIT(FArrayOperations::OpIndex));
+	TArray_.Method("const T& opIndex(int __any_implicit_integer Index) const no_discard", FUNC_NOJIT(FArrayOperations::OpIndex));
 	SCRIPT_NATIVE_TARRAY_INDEX(TArray_);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1382,11 +1382,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 
 	TArray_.Method("bool IsValidIndex(int32 __any_implicit_integer Index) const", FUNC_TRIVIAL(FArrayOperations::IsValidIndex));
 
-	TArray_.Method("const T& Last(int32 __any_implicit_integer IndexFromEnd = 0) const", FUNC_NOJIT(FArrayOperations::Last));
+	TArray_.Method("const T& Last(int32 __any_implicit_integer IndexFromEnd = 0) const no_discard", FUNC_NOJIT(FArrayOperations::Last));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Last", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("T& Last(int32 __any_implicit_integer IndexFromEnd = 0)", FUNC_NOJIT(FArrayOperations::Last));
+	TArray_.Method("T& Last(int32 __any_implicit_integer IndexFromEnd = 0) no_discard", FUNC_NOJIT(FArrayOperations::Last));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Last", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1422,14 +1422,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	TArray_.Method("void SetNumZeroed(int32 __any_implicit_integer NewNum = 0)", FUNC(FArrayOperations::SetNumZeroed));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("int32 FindIndex(const T&in if_handle_then_const Value) const", FUNC_NOJIT(FArrayOperations::FindIndex));
+	TArray_.Method("int32 FindIndex(const T&in if_handle_then_const Value) const no_discard", FUNC_NOJIT(FArrayOperations::FindIndex));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::FindIndex", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION(
 		"Find the first index that contains an element with the given value.\n"
 		"If no element matches the value, it will return -1.");
 
-	TArray_.Method("bool Contains(const T&in if_handle_then_const Value) const", FUNC_NOJIT(FArrayOperations::Contains));
+	TArray_.Method("bool Contains(const T&in if_handle_then_const Value) const no_discard", FUNC_NOJIT(FArrayOperations::Contains));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::Contains", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 

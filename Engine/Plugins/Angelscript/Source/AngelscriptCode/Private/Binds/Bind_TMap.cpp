@@ -1139,11 +1139,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 		return ValidateMapOperations(TemplateType, ErrorMessage);
 	});
 	
-	TMap_.Method("V& opIndex(const K&in if_handle_then_const Key)", FUNC_NOJIT(FAngelscriptMapBinds::OpIndex));
+	TMap_.Method("V& opIndex(const K&in if_handle_then_const Key) no_discard", FUNC_NOJIT(FAngelscriptMapBinds::OpIndex));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::OpIndex", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("const V& opIndex(const K&in if_handle_then_const Key) const", FUNC_NOJIT(FAngelscriptMapBinds::OpIndex));
+	TMap_.Method("const V& opIndex(const K&in if_handle_then_const Key) const no_discard", FUNC_NOJIT(FAngelscriptMapBinds::OpIndex));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::OpIndex", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1151,7 +1151,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::Add", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("bool Contains(const K&in if_handle_then_const Key) const", FUNC_NOJIT(FAngelscriptMapBinds::Contains));
+	TMap_.Method("bool Contains(const K&in if_handle_then_const Key) const no_discard", FUNC_NOJIT(FAngelscriptMapBinds::Contains));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::Contains", true);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1166,11 +1166,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 	TMap_.Method("int32 Num() const", FUNC_TRIVIAL(FAngelscriptMapBinds::Num));
 	TMap_.Method("bool IsEmpty() const", FUNC_TRIVIAL(FAngelscriptMapBinds::IsEmpty));
 
-	TMap_.Method("V& FindOrAdd(const K&in Key)", FUNC(FAngelscriptMapBinds::FindOrAdd_Defaulted));
+	TMap_.Method("V& FindOrAdd(const K&in Key) no_discard", FUNC(FAngelscriptMapBinds::FindOrAdd_Defaulted));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, add and return a new value using the default constructor.")
 
-	TMap_.Method("V& FindOrAdd(const K&in Key, const V&in DefaultValue)", FUNC_NOJIT(FAngelscriptMapBinds::FindOrAdd));
+	TMap_.Method("V& FindOrAdd(const K&in Key, const V&in DefaultValue) no_discard", FUNC_NOJIT(FAngelscriptMapBinds::FindOrAdd));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::FindOrAdd", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION("Find the value associated with the key. If none exists, add and return new value set to DefaultValue.")
@@ -1184,7 +1184,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(TMap_, "FAngelscriptMapBinds::OpAssign", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TMap_.Method("bool OrderIndependentCompareEqual(const TMap<K,V>& Other) const", FUNC_NOJIT(FAngelscriptMapBinds::OrderIndependentCompareEqual));
+	TMap_.Method("bool OrderIndependentCompareEqual(const TMap<K,V>& Other) const no_discard", FUNC_NOJIT(FAngelscriptMapBinds::OrderIndependentCompareEqual));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY_NEEDSCOMPARE(TMap_, "FAngelscriptMapBinds::OrderIndependentCompareEqual", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 

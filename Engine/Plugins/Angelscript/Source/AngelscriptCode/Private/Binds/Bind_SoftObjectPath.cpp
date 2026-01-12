@@ -12,12 +12,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FSoftObjectPath(FAngelscriptBi
 	{
 		new(Memory) FSoftObjectPath(Path);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	SoftObjectPath_.Constructor("void f(const UObject InObject)",
 	[](void* Memory, const UObject* InObject)
 	{
 		new(Memory) FSoftObjectPath(InObject);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	SoftObjectPath_.Method("FString GetLongPackageName() const", METHOD_TRIVIAL(FSoftObjectPath, GetLongPackageName));
 	SoftObjectPath_.Method("FString GetAssetName() const", METHOD_TRIVIAL(FSoftObjectPath, GetAssetName));
@@ -50,12 +52,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FSoftClassPath(FAngelscriptBin
 	{
 		new(Memory) FSoftClassPath(Path);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FSoftClassPath_.Constructor("void f(const UClass InClass)",
 	[](void* Memory, const UClass* InClass)
 	{
 		new(Memory) FSoftClassPath(InClass);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FSoftClassPath_.Method("FString GetLongPackageName() const", METHOD_TRIVIAL(FSoftClassPath, GetLongPackageName));
 	FSoftClassPath_.Method("FString GetAssetName() const", METHOD_TRIVIAL(FSoftClassPath, GetAssetName));

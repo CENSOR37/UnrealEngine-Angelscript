@@ -194,7 +194,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Base((int32)FAngelscri
 		}
 	}, /*bImplicitConversion = */false, /*bIsHandleType = */true);
 
-	FAngelscriptBinds::BindGlobalFunction("bool IsValid(const UObject Object)", FUNCPR_TRIVIAL(bool, ::IsValid, (const UObject*)));
+	FAngelscriptBinds::BindGlobalFunction("bool IsValid(const UObject Object) no_discard", FUNCPR_TRIVIAL(bool, ::IsValid, (const UObject*)));
 	SCRIPT_BIND_DOCUMENTATION("Returns true if the object is usable: non-null and not pending kill");
 });
 
@@ -347,13 +347,13 @@ static bool IsPlayingPIE()
 static IAssetRegistry* GetBindAssetRegistry();
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAngelscriptBinds::EOrder::Late-1, []
 {
-	FAngelscriptBinds::BindGlobalFunction("UPackage GetTransientPackage()", FUNC_TRIVIAL(GetTransientPackage));
-	FAngelscriptBinds::BindGlobalFunction("UPackage GetAngelscriptPackage()", []() {
+	FAngelscriptBinds::BindGlobalFunction("UPackage GetTransientPackage() no_discard", FUNC_TRIVIAL(GetTransientPackage));
+	FAngelscriptBinds::BindGlobalFunction("UPackage GetAngelscriptPackage() no_discard", []() {
 		return FAngelscriptManager::GetPackage();
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
-	  "UObject NewObject(UObject Outer, const TSubclassOf<UObject>& Class, FName Name = NAME_None, bool bTransient = false)",
+	  "UObject NewObject(UObject Outer, const TSubclassOf<UObject>& Class, FName Name = NAME_None, bool bTransient = false) no_discard",
 	[](UObject* Outer, const TSubclassOf<UObject>& Class, FName Name, bool bTransient) -> UObject*
 	{
 		if (Class.Get() == nullptr)
@@ -380,7 +380,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 
 #if !WITH_ANGELSCRIPT_HAZE
 	FAngelscriptBinds::BindGlobalFunction(
-  	  "UObject LoadObject(UObject Outer, const FString& Name)",
+  	  "UObject LoadObject(UObject Outer, const FString& Name) no_discard",
 	[](UObject* Outer, const FString& Name) -> UObject*
 	{
 		FAngelscriptExcludeScopeFromLoopTimeout TimeoutExclusion;
@@ -390,14 +390,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UObject_Operations((int32)FAng
 #endif
 
 	FAngelscriptBinds::BindGlobalFunction(
-  	  "UObject FindObject(const FString& Name)",
+  	  "UObject FindObject(const FString& Name) no_discard",
 	[](const FString& Name) -> UObject*
 	{
 		return FindObject<UObject>(nullptr, *Name);
 	});
 
 	FAngelscriptBinds::BindGlobalFunction(
-	  "UObject FindObject(UObject Outer, const FString& Name)",
+	  "UObject FindObject(UObject Outer, const FString& Name) no_discard",
 	[](UObject* Outer, const FString& Name) -> UObject*
 	{
 		return FindObject<UObject>(Outer, *Name);

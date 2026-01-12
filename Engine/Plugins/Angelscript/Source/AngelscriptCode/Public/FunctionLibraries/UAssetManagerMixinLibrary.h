@@ -32,7 +32,7 @@ public:
 	}
 
 	/** Sees if the passed in object is a registered primary asset, if so return it. Returns invalid Identifier if not found */
-	UFUNCTION(ScriptCallable)
+	UFUNCTION(ScriptCallable, Meta = (ScriptNoDiscard))
 	static FPrimaryAssetId GetPrimaryAssetIdForObject(UAssetManager* AssetManager, UObject* Object)
 	{
 		return AssetManager->GetPrimaryAssetIdForObject(Object);
@@ -60,7 +60,7 @@ public:
 	}
 
 	/** Gets the management rules for a specific asset, this will merge the type and individual values */
-	UFUNCTION(ScriptCallable)
+	UFUNCTION(ScriptCallable, Meta = (ScriptNoDiscard))
 	static FPrimaryAssetRules GetPrimaryAssetRules(UAssetManager* AssetManager, const FPrimaryAssetId& PrimaryAssetId)
 	{
 		return AssetManager->GetPrimaryAssetRules(PrimaryAssetId);

@@ -32,7 +32,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_NetMode((int32)FAngelscriptBin
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_World((int32)FAngelscriptBinds::EOrder::Late, []
 {
 	FAngelscriptBinds::BindGlobalVariable("UObject __WorldContext", &FAngelscriptManager::CurrentWorldContext);
-	FAngelscriptBinds::BindGlobalFunction("UWorld GetCurrentWorld()",
+	FAngelscriptBinds::BindGlobalFunction("UWorld GetCurrentWorld() no_discard",
 	[]() -> UWorld*
 	{
 		return GEngine->GetWorldFromContextObject(FAngelscriptManager::CurrentWorldContext, EGetWorldErrorMode::ReturnNull);

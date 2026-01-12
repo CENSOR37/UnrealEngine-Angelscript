@@ -390,8 +390,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionObjectQueryParams_La
 
 	{
 		FAngelscriptBinds::FNamespace ns("FCollisionObjectQueryParams");
-		FAngelscriptBinds::BindGlobalFunction("bool IsValidObjectQuery(ECollisionChannel QueryChannel)", FUNC_TRIVIAL(FCollisionObjectQueryParams::IsValidObjectQuery));
-		FAngelscriptBinds::BindGlobalFunction("ECollisionObjectQueryInitType GetCollisionChannelFromOverlapFilter(EOverlapFilterOption Filter)", FUNC_TRIVIAL(FCollisionObjectQueryParams::GetCollisionChannelFromOverlapFilter));
+		FAngelscriptBinds::BindGlobalFunction("bool IsValidObjectQuery(ECollisionChannel QueryChannel) no_discard", FUNC_TRIVIAL(FCollisionObjectQueryParams::IsValidObjectQuery));
+		FAngelscriptBinds::BindGlobalFunction("ECollisionObjectQueryInitType GetCollisionChannelFromOverlapFilter(EOverlapFilterOption Filter) no_discard", FUNC_TRIVIAL(FCollisionObjectQueryParams::GetCollisionChannelFromOverlapFilter));
 	}
 });
 
@@ -413,7 +413,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionResponseContainer((i
 
 	{
 		FAngelscriptBinds::FNamespace ns("FCollisionResponseContainer");
-		FAngelscriptBinds::BindGlobalFunction("const FCollisionResponseContainer& GetDefaultResponseContainer()", FUNC_TRIVIAL(FCollisionResponseContainer::GetDefaultResponseContainer));
-		FAngelscriptBinds::BindGlobalFunction("FCollisionResponseContainer CreateMinContainer(const FCollisionResponseContainer& A, const FCollisionResponseContainer& B)", FUNC_TRIVIAL(FCollisionResponseContainer::CreateMinContainer));
+		FAngelscriptBinds::BindGlobalFunction("const FCollisionResponseContainer& GetDefaultResponseContainer() no_discard", FUNC_TRIVIAL(FCollisionResponseContainer::GetDefaultResponseContainer));
+		FAngelscriptBinds::BindGlobalFunction("FCollisionResponseContainer CreateMinContainer(const FCollisionResponseContainer& A, const FCollisionResponseContainer& B) no_discard", FUNC_TRIVIAL(FCollisionResponseContainer::CreateMinContainer));
 	}
 });

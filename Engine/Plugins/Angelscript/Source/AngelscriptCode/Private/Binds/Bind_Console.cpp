@@ -21,24 +21,28 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ConsoleVariables((int32)FAngel
 	{
 		new(Memory) FScriptConsoleVariable<int32>(Name, DefaultValue, Help);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FConsoleVariable_.Constructor("void f(const FString& Name, float32 DefaultValue, const FString& Help = \"\")",
 	[](void* Memory, const FString& Name, float DefaultValue, const FString& Help)
 	{
 		new(Memory) FScriptConsoleVariable<float>(Name, DefaultValue, Help);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FConsoleVariable_.Constructor("void f(const FString& Name, bool DefaultValue, const FString& Help = \"\")",
 	[](void* Memory, const FString& Name, bool DefaultValue, const FString& Help)
 	{
 		new(Memory) FScriptConsoleVariable<bool>(Name, DefaultValue, Help);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FConsoleVariable_.Constructor("void f(const FString& Name, const FString& DefaultValue, const FString& Help = \"\")",
 	[](void* Memory, const FString& Name, const FString& DefaultValue, const FString& Help)
 	{
 		new(Memory) FScriptConsoleVariable<FString>(Name, DefaultValue, Help);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FConsoleVariable_.Destructor("void f()",
 	[](FScriptConsoleVariable<int32>* Memory)
@@ -139,6 +143,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ConsoleCommands((int32)FAngels
 	{
 		new(Memory) FScriptConsoleCommand(Name, FunctionName.ToString());
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FConsoleCommand_.Destructor("void f()",
 	[](FScriptConsoleCommand* Memory)

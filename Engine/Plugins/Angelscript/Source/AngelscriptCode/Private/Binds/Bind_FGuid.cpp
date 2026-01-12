@@ -23,6 +23,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGuid(FAngelscriptBinds::EOrde
 		new(Address) FGuid(InA, InB, InC, InD);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FGuid_, "FGuid");
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FGuid_.Constructor("void f(const FString& InGuidStr)",
 	[](FGuid* Address, const FString& InGuidStr)
@@ -30,6 +31,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGuid(FAngelscriptBinds::EOrde
 		new(Address) FGuid(InGuidStr);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FGuid_, "FGuid");
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FGuid_.Method("bool opEquals(const FGuid& Other) const",
 	[](const FGuid& Guid, const FGuid& Other)
@@ -48,7 +50,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGuid(FAngelscriptBinds::EOrde
 			return 0;
 	});
 
-	FGuid_.Method("uint32& opIndex(int32 Index)", METHODPR_TRIVIAL(uint32&, FGuid, operator[], (int32)));
+	FGuid_.Method("uint32& opIndex(int32 Index) no_discard", METHODPR_TRIVIAL(uint32&, FGuid, operator[], (int32)));
 
 	FGuid_.Method("const uint32& opIndex(int32 Index) const", METHODPR_TRIVIAL(const uint32&, FGuid, operator[], (int32) const));
 
@@ -67,7 +69,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGuid(FAngelscriptBinds::EOrde
 	{
 		FAngelscriptBinds::FNamespace ns("FGuid");
 
-		FAngelscriptBinds::BindGlobalFunction("FGuid NewGuid()", FUNC_TRIVIAL(FGuid::NewGuid));
+		FAngelscriptBinds::BindGlobalFunction("FGuid NewGuid() no_discard", FUNC_TRIVIAL(FGuid::NewGuid));
 
 		FAngelscriptBinds::BindGlobalFunction("bool Parse(const FString& GuidString, FGuid& OutGuid)", FUNCPR_TRIVIAL(bool, FGuid::Parse, (const FString&, FGuid&)));
 

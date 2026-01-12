@@ -47,6 +47,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox3f(FAngelscriptBinds::EOrd
 	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FBox3f_, "FBox3f", "ForceInit");
 
+	FBox3f_.Method("FBox3f& opAssign(const FBox3f& Other)", METHODPR_TRIVIAL(FBox&, FBox, operator=, (const FBox&)));
 	FBox3f_.Method("FBox3f opAdd(const FBox3f& Other) const", METHODPR_TRIVIAL(FBox3f, FBox3f, operator+, (const FBox3f&) const));
 	FBox3f_.Method("FBox3f& opAddAssign(const FBox3f& Other)", METHODPR_TRIVIAL(FBox3f&, FBox3f, operator+=, (const FBox3f&)));
 	FBox3f_.Method("bool opEquals(const FBox3f& Other) const", METHODPR_TRIVIAL(bool, FBox3f, operator==, (const FBox3f&) const));
@@ -80,7 +81,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox3f_Late(FAngelscriptBinds:
 	FBox3f_.Property("FVector3f Max", &FBox3f::Max);
 	FBox3f_.Method("FBox3f opAdd(const FVector3f& Other) const", METHODPR_TRIVIAL(FBox3f, FBox3f, operator+, (const FVector3f&) const));
 	FBox3f_.Method("FBox3f& opAddAssign(const FVector3f& Other)", METHODPR_TRIVIAL(FBox3f&, FBox3f, operator+=, (const FVector3f&)));
-	FBox3f_.Method("FVector3f& opIndex(int32 Index)", METHODPR_TRIVIAL(FVector3f&, FBox3f, operator[], (int32)));
+	FBox3f_.Method("FVector3f& opIndex(int32 Index) no_discard", METHODPR_TRIVIAL(FVector3f&, FBox3f, operator[], (int32)));
 	FBox3f_.Method("FVector3f GetCenter() const", METHOD_TRIVIAL(FBox3f, GetCenter));
 	FBox3f_.Method("FVector3f GetExtent() const", METHOD_TRIVIAL(FBox3f, GetExtent));
 	FBox3f_.Method("void GetCenterAndExtents(FVector3f& Center, FVector3f& Extents) const", METHOD_TRIVIAL(FBox3f, GetCenterAndExtents));

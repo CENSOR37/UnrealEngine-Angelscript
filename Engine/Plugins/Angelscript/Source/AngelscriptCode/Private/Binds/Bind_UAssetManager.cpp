@@ -13,6 +13,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_PrimaryAssetType(FAngelscriptB
 	{
 		new(Address) FPrimaryAssetType(InName);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FPrimaryAssetType_, "FPrimaryAssetType");
 
 	FPrimaryAssetType_.Method("FName GetName() const", METHOD_TRIVIAL(FPrimaryAssetType, GetName));
@@ -34,10 +35,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_PrimaryAssetId(FAngelscriptBin
 	{
 		new(Address) FPrimaryAssetId(InString);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	FPrimaryAssetId_.Constructor("void f(const FPrimaryAssetType& InType, const FName& InName)", [](FPrimaryAssetId* Address, const FPrimaryAssetType& InType, const FName& InName)
 	{
 		new(Address) FPrimaryAssetId(InType, InName);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FPrimaryAssetId_, "FPrimaryAssetId");
 
 	FPrimaryAssetId_.Method("bool IsValid() const", METHOD_TRIVIAL(FPrimaryAssetId, IsValid));
@@ -133,7 +136,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetManager(FAngelscriptBinds
 	});
 	{
 		FAngelscriptBinds::FNamespace ns("UAssetManager");
-		FAngelscriptBinds::BindGlobalFunction("bool IsInitialized()", FUNC_TRIVIAL(UAssetManager::IsInitialized));
-		FAngelscriptBinds::BindGlobalFunction("UAssetManager Get()", FUNC_TRIVIAL(UAssetManager::GetIfInitialized));
+		FAngelscriptBinds::BindGlobalFunction("bool IsInitialized() no_discard", FUNC_TRIVIAL(UAssetManager::IsInitialized));
+		FAngelscriptBinds::BindGlobalFunction("UAssetManager Get() no_discard", FUNC_TRIVIAL(UAssetManager::GetIfInitialized));
 	}
 });

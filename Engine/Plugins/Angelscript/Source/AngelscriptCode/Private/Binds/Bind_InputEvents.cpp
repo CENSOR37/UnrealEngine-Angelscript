@@ -18,6 +18,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 	{
 		new(Key) FKey(KeyName);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	auto FName_ = FAngelscriptBinds::ExistingClass("FName");
 	FName_.Method("FKey opImplConv() const", [](const FName& Name) -> FKey
@@ -53,11 +54,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 	{
 		new(InputChord) FInputChord(Key);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FInputChord_.Constructor("void f(const FKey& Key, bool bShift, bool bCtrl, bool bAlt, bool bCmd)", [](FInputChord* InputChord, const FKey& Key, bool bShift, bool bCtrl, bool bAlt, bool bCmd)
 	{
 		new(InputChord) FInputChord(Key, bShift, bCtrl, bAlt, bCmd);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	auto FKeyEvent_ = FAngelscriptBinds::ExistingClass("FKeyEvent");
 	FKeyEvent_.Method("bool IsRepeat() const", FUNC_NOJIT(FKeyEvent::IsRepeat));
@@ -217,12 +220,12 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 	{
 		FAngelscriptBinds::FNamespace ns("FEventReply");
 
-		FAngelscriptBinds::BindGlobalFunction("FEventReply Handled()", []() -> FEventReply
+		FAngelscriptBinds::BindGlobalFunction("FEventReply Handled() no_discard", []() -> FEventReply
 		{
 			return FEventReply(true);
 		});
 
-		FAngelscriptBinds::BindGlobalFunction("FEventReply Unhandled()", []() -> FEventReply
+		FAngelscriptBinds::BindGlobalFunction("FEventReply Unhandled() no_discard", []() -> FEventReply
 		{
 			return FEventReply(false);
 		});
@@ -525,7 +528,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 #undef BIND_EKEYS
 
 		// Helper functions to automatically resolve virtual keys, backwards compatible with previous virtual key usage
-		FAngelscriptBinds::BindGlobalFunction("const FKey GetVirtual_Accept() property", []() -> FKey { return EKeys::Virtual_Gamepad_Accept.GetVirtualKey(); });
-		FAngelscriptBinds::BindGlobalFunction("const FKey GetVirtual_Back() property", []() -> FKey { return EKeys::Virtual_Gamepad_Back.GetVirtualKey(); });
+		FAngelscriptBinds::BindGlobalFunction("const FKey GetVirtual_Accept() property no_discard", []() -> FKey { return EKeys::Virtual_Gamepad_Accept.GetVirtualKey(); });
+		FAngelscriptBinds::BindGlobalFunction("const FKey GetVirtual_Back() property no_discard", []() -> FKey { return EKeys::Virtual_Gamepad_Back.GetVirtualKey(); });
 	}
 });

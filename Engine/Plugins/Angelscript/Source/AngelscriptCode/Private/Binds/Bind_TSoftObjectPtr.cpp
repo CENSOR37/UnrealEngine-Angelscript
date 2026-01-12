@@ -374,11 +374,13 @@ void BindSoftPtrBaseMethods(FAngelscriptBinds& SoftPtr_)
 	{
 		new(Ptr) FSoftObjectPtr();
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	SoftPtr_.Constructor("void f(const FSoftObjectPath& Path)", [](FSoftObjectPtr* Ptr, FSoftObjectPath& Path)
 	{
 		new(Ptr) FSoftObjectPtr(Path);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	SoftPtr_.Destructor("void f()", [](FSoftObjectPtr* Self)
 	{
@@ -441,11 +443,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 	{
 		new(Ptr) FSoftObjectPtr(Object);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	TSoftObjectPtr_.Constructor("void f(const TSoftObjectPtr<T>& Other)", [](FSoftObjectPtr* Ptr, FSoftObjectPtr& Other)
 	{
 		new(Ptr) FSoftObjectPtr(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	TSoftObjectPtr_.Method("TSoftObjectPtr<T>& opAssign(T handle_only Object)", [](FSoftObjectPtr* Self, UObject* Object) -> FSoftObjectPtr&
 	{
@@ -569,16 +573,19 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_SoftReferences((int32)FAngelsc
 	{
 		new(Ptr) FSoftObjectPtr(Object);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	TSoftClassPtr_.Constructor("void f(const TSoftClassPtr<T>& Other)", [](FSoftObjectPtr* Ptr, FSoftObjectPtr& Other)
 	{
 		new(Ptr) FSoftObjectPtr(Other);
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	TSoftClassPtr_.Constructor("void f(const TSubclassOf<T>& Other)", [](FSoftObjectPtr* Ptr, TSubclassOf<UObject>& Other)
 	{
 		new(Ptr) FSoftObjectPtr(Other.Get());
 	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	TSoftClassPtr_.Method("TSoftClassPtr<T>& opAssign(UClass Object)", [](FSoftObjectPtr* Self, asCObjectType* TemplateType, UClass* NewClass) -> FSoftObjectPtr&
 	{

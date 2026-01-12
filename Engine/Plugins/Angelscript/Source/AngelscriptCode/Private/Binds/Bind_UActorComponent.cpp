@@ -329,7 +329,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Components((int32)FAngelscript
 	AActor_.Method("UActorComponent CreateComponent(const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName = NAME_None)", FUNC(FAngelscriptActorBinds::CreateComponent));
 	FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(0);
 
-	AActor_.Method("UActorComponent GetComponent(const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName = NAME_None) const", FUNC(FAngelscriptActorBinds::GetComponent));
+	AActor_.Method("UActorComponent GetComponent(const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName = NAME_None) const no_discard", FUNC(FAngelscriptActorBinds::GetComponent));
 	FAngelscriptBinds::SetPreviousBindArgumentDeterminesOutputType(0);
 
 	AActor_.Method("UActorComponent GetOrCreateComponent(const TSubclassOf<UActorComponent>& ComponentClass, const FName& WithName = NAME_None)", FUNC(FAngelscriptActorBinds::GetOrCreateComponent));
@@ -363,7 +363,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Components((int32)FAngelscript
 
 			// UActorComponent::Get(Actor)
 			{
-				FString FuncDecl = FString::Printf(TEXT("%s Get(const AActor Actor, const FName& WithName = NAME_None)"), *ClassName);
+				FString FuncDecl = FString::Printf(TEXT("%s Get(const AActor Actor, const FName& WithName = NAME_None) no_discard"), *ClassName);
 				FAngelscriptBinds::BindGlobalFunction(FuncDecl, FUNC(FAngelscriptActorBinds::GetComponentFromMeta), Class);
 				FAngelscriptBinds::PreviousBindPassScriptFunctionAsFirstParam();
 			}

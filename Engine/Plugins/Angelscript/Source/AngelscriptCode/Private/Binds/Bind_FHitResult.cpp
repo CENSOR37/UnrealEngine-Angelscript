@@ -14,12 +14,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FHitResult(FAngelscriptBinds::
 		new(Address) FHitResult(InActor, InComponent, HitLoc, HitNorm);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FHitResult_, "FHitResult");
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FHitResult_.Constructor("void f(const FVector& TraceStart, const FVector& TraceEnd)", [](FHitResult* Address, FVector const& TraceStart, FVector const& TraceEnd)
 	{
 		new(Address) FHitResult(TraceStart, TraceEnd);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FHitResult_, "FHitResult");
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 
 	FHitResult_.Property("int FaceIndex", &FHitResult::FaceIndex);
 	SCRIPT_PROPERTY_DOCUMENTATION(FHitResult_, "Face index we hit (for complex hits with triangle meshes).");

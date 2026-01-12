@@ -63,14 +63,14 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBind
 		FAngelscriptBinds::FNamespace ns("AssetRegistry");
 
 		FAngelscriptBinds::BindGlobalFunction(
-			"bool IsLoadingAssets()",
+			"bool IsLoadingAssets() no_discard",
 			[]() -> bool {
 				return GetAssetRegistry().IsLoadingAssets();
 			}
 		);
 
 		FAngelscriptBinds::BindGlobalFunction(
-			"bool HasAssets(const FName PackagePath, const bool bRecursive = false)",
+			"bool HasAssets(const FName PackagePath, const bool bRecursive = false) no_discard",
 			[](const FName PackagePath, const bool bRecursive = false) -> bool {
 				return GetAssetRegistry().HasAssets(PackagePath, bRecursive);
 			}

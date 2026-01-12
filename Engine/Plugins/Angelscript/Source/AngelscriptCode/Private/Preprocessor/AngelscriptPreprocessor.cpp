@@ -942,7 +942,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 		else if (ClassDesc->CodeSuperClass->IsChildOf(UActorComponent::StaticClass()))
 		{
 			GeneratedStatics += FString::Printf(
-				TEXT("\n %s Get(const AActor Actor, FName WithName = NAME_None) __generated {")
+				TEXT("\n %s Get(const AActor Actor, FName WithName = NAME_None) __generated no_discard {")
 				TEXT("%s Value; __Actor_GetComponentByClass(Actor, %s, Value, WithName); return Value;")
 				TEXT("}"),
 				*ClassDesc->ClassName,
@@ -977,7 +977,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				bHasStatics = true;
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get() __generated {")
+					TEXT("\n %s Get() __generated no_discard {")
 					TEXT("return Cast<%s>(Subsystem::GetEngineSubsystem(%s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
@@ -991,7 +991,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				bHasStatics = true;
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get() __generated {")
+					TEXT("\n %s Get() __generated no_discard {")
 					TEXT("return Cast<%s>(EditorSubsystem::GetEditorSubsystem(%s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
@@ -1005,7 +1005,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				bHasStatics = true;
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get() __generated {")
+					TEXT("\n %s Get() __generated no_discard {")
 					TEXT("return Cast<%s>(Subsystem::GetGameInstanceSubsystem(%s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
@@ -1018,7 +1018,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				bHasStatics = true;
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get() __generated {")
+					TEXT("\n %s Get() __generated no_discard {")
 					TEXT("return Cast<%s>(Subsystem::GetWorldSubsystem(%s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
@@ -1031,7 +1031,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				bHasStatics = true;
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get(ULocalPlayer LocalPlayer) __generated {")
+					TEXT("\n %s Get(ULocalPlayer LocalPlayer) __generated no_discard {")
 					TEXT("return Cast<%s>(Subsystem::GetLocalPlayerSubsystemFromLocalPlayer(LocalPlayer, %s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
@@ -1040,7 +1040,7 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 				);
 
 				GeneratedStatics += FString::Printf(
-					TEXT("\n %s Get(APlayerController PlayerController) __generated {")
+					TEXT("\n %s Get(APlayerController PlayerController) __generated no_discard {")
 					TEXT("return Cast<%s>(Subsystem::GetLocalPlayerSubsystemFromPlayerController(PlayerController, %s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
