@@ -570,6 +570,25 @@ FScriptArray& FArrayOperations::OpAssign(FScriptArray& DestinationArray, asCObje
 	return DestinationArray;
 }
 
+#if AS_REFERENCE_DEBUGGING || AS_ITERATOR_DEBUGGING
+void FArrayOperations::Destruct(FScriptArray& Arr, asCObjectType* Meta)
+{
+	auto* Ops = GetArrayOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToArray(Arr, Ops);
+#endif
+
+	if (Ops->bNeedDestruct)
+	{
+		for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
+			Ops->Type.DestructValue(Ops->Get(Arr, i));
+	}
+
+	Arr.~FScriptArray();
+}
+#endif
+
 bool FArrayOperations::OpEquals(FScriptArray& ArrayA, asCObjectType* Meta, FScriptArray& ArrayB)
 {
 	auto* Ops = GetArrayOperations(Meta);

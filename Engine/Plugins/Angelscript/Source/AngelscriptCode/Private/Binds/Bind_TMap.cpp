@@ -814,6 +814,20 @@ struct FAngelscriptMapConstIteratorType : public FAngelscriptType
 
 bool ValidateMapOperations(asITypeInfo* TemplateType, asCString* ErrorMessage);
 
+#if AS_REFERENCE_DEBUGGING || AS_ITERATOR_DEBUGGING
+void FAngelscriptMapBinds::Destruct(FScriptMap& Map, asCObjectType* Meta)
+{
+	auto* Ops = FMapOperations::GetMapOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToMap(Map, Ops);
+#endif
+
+	Ops->Empty(Map, 0);
+	Map.~FScriptMap();
+}
+#endif
+
 void FAngelscriptMapBinds::Add(FScriptMap& Map, asCObjectType* Meta, void* Key, void* Value)
 {
 #if AS_ITERATOR_DEBUGGING

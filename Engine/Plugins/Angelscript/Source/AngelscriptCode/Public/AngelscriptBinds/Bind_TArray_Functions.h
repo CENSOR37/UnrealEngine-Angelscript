@@ -54,11 +54,13 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	{
 		new(Address) FScriptArray();
 	}
+
+#if AS_REFERENCE_DEBUGGING || AS_ITERATOR_DEBUGGING
+	static void Destruct(FScriptArray& Arr, asCObjectType* Meta);
+#else
 	static void Destruct(FScriptArray& Arr, asCObjectType* Meta)
 	{
-		// Sometimes destructors get called directly, outside of a script context
 		auto* Ops = GetArrayOperations(Meta);
-
 		if (Ops->bNeedDestruct)
 		{
 			for (int32 i = 0, Num = Arr.Num(); i < Num; ++i)
@@ -67,6 +69,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 
 		Arr.~FScriptArray();
 	}
+#endif
 
 	template<typename T>
 	static void Destruct_Template(TArray<T>& Arr)

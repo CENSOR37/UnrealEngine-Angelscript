@@ -601,12 +601,16 @@ struct ANGELSCRIPTCODE_API FAngelscriptMapBinds
 		new(Address) FScriptMap();
 	}
 
+#if AS_REFERENCE_DEBUGGING || AS_ITERATOR_DEBUGGING
+	static void Destruct(FScriptMap& Map, asCObjectType* Meta);
+#else
 	static void Destruct(FScriptMap& Map, asCObjectType* Meta)
 	{
 		auto* Ops = FMapOperations::GetMapOperations(Meta);
 		Ops->Empty(Map, 0);
 		Map.~FScriptMap();
 	}
+#endif
 
 	template<typename K, typename V>
 	static void Destruct_Template(TMap<K, V>& Map)

@@ -383,7 +383,12 @@ bool ValidateSetOperations(asITypeInfo* TemplateType, asCString* ErrorMessage);
 
 void FAngelscriptSetBinds::Destruct(FScriptSet& Set, asCObjectType* Meta)
 {
-   auto* Ops = FSetOperations::GetSetOperations(Meta);
+	auto* Ops = FSetOperations::GetSetOperations(Meta);
+
+#if AS_REFERENCE_DEBUGGING
+	InvalidateReferencesToSet(Set, Ops);
+#endif
+
    if (Ops->bNeedDestruct)
    {
    	int32 Count = Set.GetMaxIndex();
