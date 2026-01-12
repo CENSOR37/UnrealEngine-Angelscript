@@ -5698,10 +5698,6 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 
 	bc->Label((short)afterLabel);
 
-	for (asUINT i = StartIndexTempVariableDeallocs; i < DelayedTempVariableDeallocs.GetLength(); ++i)
-		ReleaseTemporaryVariable(DelayedTempVariableDeallocs[i], bc);
-	DelayedTempVariableDeallocs.SetLength(StartIndexTempVariableDeallocs);
-
 	continueLabels.PopLast();
 	breakLabels.PopLast();
 
@@ -5717,6 +5713,10 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 		if( v->stackOffset > 0 )
 			DeallocateVariable(v->stackOffset);
 	}
+
+	for (asUINT i = StartIndexTempVariableDeallocs; i < DelayedTempVariableDeallocs.GetLength(); ++i)
+		ReleaseTemporaryVariable(DelayedTempVariableDeallocs[i], bc);
+	DelayedTempVariableDeallocs.SetLength(StartIndexTempVariableDeallocs);
 
 	RemoveVariableScope();
 	bc->Block(false);
