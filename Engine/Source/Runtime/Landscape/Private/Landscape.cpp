@@ -237,7 +237,7 @@ static FAutoConsoleVariable CVarAllowGrassStripping(
 	TEXT("Enables the conditional stripping of grass data during cook.  Disabling this means the bStripGrassWhenCooked* will be ignored."));
 
 static const TCHAR* CVarLandscapeHeightmapCompressionModeName = TEXT("landscape.HeightmapCompressionMode");
-int32 GLandscapeHeightmapCompressionMode = 1;
+int32 GLandscapeHeightmapCompressionMode = 0;
 static FAutoConsoleVariableRef CVarLandscapeHeightmapCompressionMode(
 	CVarLandscapeHeightmapCompressionModeName,
 	GLandscapeHeightmapCompressionMode,
@@ -2587,9 +2587,15 @@ void ULandscapeComponent::CopyComponentDataToEditLayer(const FGuid& InSourceEdit
 	const ALandscapeProxy* LandscapeProxy = GetLandscapeProxy();
 	FLandscapeLayerComponentData* DestLayerComponentData = GetLayerData(InDestEditLayerGuid);
 
-	if (!InDestEditLayerGuid.IsValid() || DestLayerComponentData == nullptr || !DestLayerComponentData->IsInitialized() || !LandscapeProxy)
+	if (!InDestEditLayerGuid.IsValid() || !LandscapeProxy)
 	{
-		UE_LOG(LogLandscape, Error, TEXT("CopyDataToEditLayer: Failed to copy data to component: %s. Destination edit layer is invalid or Proxy is not yet registered with ALandscape"), *GetName());
+		UE_LOG(LogLandscape, Error, TEXT("CopyComponentDataToEditLayer: Failed to copy data to component: %s. Destination edit layer guid is invalid or Proxy is not yet registered with ALandscape"), *GetName());
+		return;
+	}
+
+	if (DestLayerComponentData == nullptr || !DestLayerComponentData->IsInitialized())
+	{
+		UE_LOG(LogLandscape, Error, TEXT("CopyComponentDataToEditLayer: Failed to copy data to component: %s. Destination edit layer data does not exist or is not initialized on component"), *GetName());
 		return;
 	}
 
@@ -2613,7 +2619,7 @@ void ULandscapeComponent::CopyComponentDataToEditLayer(const FGuid& InSourceEdit
 
 	if (DataToCopy == nullptr || !DataToCopy->IsInitialized())
 	{
-		UE_LOG(LogLandscape, Error, TEXT("CopyDataToEditLayer: Failed to copy data to destination layer for %s : Component: %s. Source layer GUID is invalid or data is not initialized properly"),
+		UE_LOG(LogLandscape, Error, TEXT("CopyComponentDataToEditLayer: Failed to copy data to destination layer for %s : Component: %s. Source layer GUID is invalid or data is not initialized properly"),
 			*LandscapeProxy->GetName(), *GetName());
 		return;
 	}
@@ -5283,8 +5289,7 @@ void ALandscapeProxy::UpgradeSharedProperties(ALandscape* InParentLandscape)
 void ALandscapeProxy::DisplayObsoleteEditLayerMapCheck(ALandscape* InParentLandscape)
 {
 	ULandscapeInfo* LandscapeInfo = GetLandscapeInfo();
-	ULandscapeSubsystem* LandscapeSubsystem = GetWorld() ? GetWorld()->GetSubsystem<ULandscapeSubsystem>() : nullptr;
-	checkf(LandscapeInfo != nullptr && LandscapeSubsystem != nullptr, TEXT("DisplayObsoleteEditLayerMapCheck can only be called after the proxies are registered to ULandscapeInfo"));
+	checkf(LandscapeInfo != nullptr, TEXT("DisplayObsoleteEditLayerMapCheck can only be called after the proxies are registered to ULandscapeInfo"));
 
 	TMap<FGuid, FName> ObsoleteEditLayers = GetObsoleteEditLayersInComponents();
 
@@ -5345,7 +5350,13 @@ void ALandscapeProxy::DisplayObsoleteEditLayerMapCheck(ALandscape* InParentLands
 
 void ALandscapeProxy::FixupSharedData(ALandscape* Landscape, const bool bMapCheck)
 {
-	if ((Landscape == nullptr) || (Landscape == this))
+	if (Landscape == nullptr)
+	{
+		UE_LOG(LogLandscape, Error, TEXT("FixupSharedData: Invalid parent ALandscape. Proxy failed to synchronize parent properties."));
+		return;
+	}
+
+	if (Landscape == this)
 	{
 		return;
 	}
@@ -5373,6 +5384,16 @@ void ALandscapeProxy::FixupSharedData(ALandscape* Landscape, const bool bMapChec
 	for (const ULandscapeEditLayerBase* EditLayer : Landscape->GetEditLayersConst())
 	{
 		bUpdated |= AddLayer(EditLayer->GetGuid());
+	}
+
+	// Check for invalid target layers (batched merge checks all target layer names). Global merge did not validate this condition, so legacy maps can be serialized with bad data
+	// A bug in Create Layers From Materials allowed invalid layers to be generated unintentionally. Maps saved with invalid target layers crash on first merge
+	if (const FLandscapeTargetLayerSettings* InvalidTargetLayerSettings = TargetLayers.Find(FName()))
+	{
+		UE_LOG(LogLandscape, Warning, TEXT("FixupSharedData: Removed invalid target layer. Batched merge requires all target layers to have a valid FName. Actor: '%s' Package: '%s'"), *GetActorNameOrLabel(), *GetPackage()->GetName());
+		LandscapeInfo->DeleteLayer(InvalidTargetLayerSettings->LayerInfoObj, FName());
+		bUpdated |= true;
+		SynchronizedProperties.Add(GET_MEMBER_NAME_CHECKED(ALandscapeProxy, TargetLayers));
 	}
 
 	if (bUpdated)
@@ -7325,7 +7346,7 @@ bool ALandscapeProxy::UpdatePhysicalMaterialTasks(bool bInShouldMarkDirty)
 	if (ALandscape* Landscape = GetLandscapeActor())
 	{
 		// Physical material depends on the weightmaps, so make sure they are controlled by the texture streaming manager.
-		Landscape->PrepareTextureResourcesLimited(false);
+		Landscape->PrepareTextureResourcesLimited();
 	}
 
 	TSet<ULandscapeComponent*> OutdatedComponents;

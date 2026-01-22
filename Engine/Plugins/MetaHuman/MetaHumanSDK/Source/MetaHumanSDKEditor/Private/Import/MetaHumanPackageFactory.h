@@ -14,5 +14,12 @@ class UMetaHumanPackageFactory : public UFactory
 	virtual FText GetToolTip() const override;
 	virtual bool FactoryCanImport(const FString& Filename) override;
 	virtual UObject* ImportObject(UClass* InClass, UObject* InOuter, FName InName, EObjectFlags Flags, const FString& Filename, const TCHAR* Parms, bool& OutCanceled) override;
+	virtual void CleanUp() override;
+	virtual bool DoesSupportClass(UClass* Class);
 	// End of UFactory interface
+
+private:
+
+	UPROPERTY()
+	TObjectPtr<UObject> MainObject;
 };

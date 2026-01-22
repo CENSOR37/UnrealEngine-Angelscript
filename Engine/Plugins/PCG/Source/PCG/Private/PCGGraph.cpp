@@ -845,7 +845,12 @@ void UPCGGraph::BeginDestroy()
 		InputNode->OnNodeChangedDelegate.RemoveAll(this);
 	}
 
-	FPCGModule::GetPCGModuleChecked().NotifyGraphChanged(this, EPCGChangeType::Structural | EPCGChangeType::GenerationGrid);
+	// BeginDestroy can happen when the module is already trying to unload, so make sure we only notify if the module is actually loaded.
+	if (FPCGModule::IsPCGModuleLoaded())
+	{
+		FPCGModule::GetPCGModuleChecked().NotifyGraphChanged(this, EPCGChangeType::Structural | EPCGChangeType::GenerationGrid);
+	}
+
 #endif
 
 	Super::BeginDestroy();
@@ -2687,20 +2692,23 @@ void UPCGGraphInstance::UpdatePropertyOverride(const FProperty* InProperty, bool
 
 void UPCGGraphInstance::CopyParameterOverrides(UPCGGraphInterface* InGraph)
 {
-	if (!InGraph)
+	// Can't copy if they do not have the same base graph
+	if (!InGraph || GetGraph() != InGraph->GetGraph())
 	{
 		return;
 	}
 
-	const UPCGGraph* ThisGraph = GetGraph();
-	const UPCGGraph* OtherGraph = InGraph->GetGraph();
-
-	// Can't copy if they have not the same base graph
-	if (ThisGraph != OtherGraph)
+	// Inherit from the instance overrides or reset them.
+	if (const UPCGGraphInstance* OtherGraphInstance = Cast<UPCGGraphInstance>(InGraph))
 	{
-		return;
+		ParametersOverrides.PropertiesIDsOverridden = OtherGraphInstance->ParametersOverrides.PropertiesIDsOverridden;
+	}
+	else
+	{
+		ParametersOverrides.PropertiesIDsOverridden.Reset();
 	}
 
+	// And copy everything, to be sure we are up to date.
 	ParametersOverrides.Parameters.CopyMatchingValuesByID(*InGraph->GetUserParametersStruct());
 }
 

@@ -6,6 +6,8 @@
 #include "ContentBrowserModule.h"
 
 #include "Async/Async.h"
+#include "Tasks/Task.h"
+#include "Async/Fundamental/Task.h"
 
 #include "ImageUtils.h"
 #include "ImgMediaSource.h"
@@ -475,21 +477,25 @@ void SMetaHumanCalibrationGeneratorWindow::RunCalibration()
 		return;
 	}
 
-	AsyncTask(ENamedThreads::AnyThread,
-			  [this]()
-			  {
-				  bool bSuccess = Engine->Process(CaptureData.Get(), State->Options.Get());
+	auto Task = [WeakPtr = AsWeakSubobject<SMetaHumanCalibrationGeneratorWindow>(this)]()
+		{
+			TSharedPtr<SMetaHumanCalibrationGeneratorWindow> This = WeakPtr.Pin();
 
-				  UMetaHumanCalibrationGeneratorSettings* Settings = 
-					  GetMutableDefault<UMetaHumanCalibrationGeneratorSettings>();
-				  Settings->LastConfigUsed = UE::MetaHuman::Private::ConfigToString(State->Config.Get());
-				  Settings->SaveConfig();
+			if (This)
+			{
+				bool bSuccess = This->Engine->Process(This->CaptureData.Get(), This->State->Options.Get());
 
-				  if (bSuccess)
-				  {
-					  ShowCalibrationRMS();
-				  }
-			  });
+				UMetaHumanCalibrationGeneratorSettings* Settings =
+					GetMutableDefault<UMetaHumanCalibrationGeneratorSettings>();
+				Settings->LastConfigUsed = UE::MetaHuman::Private::ConfigToString(This->State->Config.Get());
+				Settings->SaveConfig();
+
+				This->ShowCalibrationRMS();
+			}
+		};
+
+	using namespace UE::Tasks;
+	Launch(UE_SOURCE_LOCATION, MoveTemp(Task), ETaskPriority::BackgroundNormal);
 }
 
 void SMetaHumanCalibrationGeneratorWindow::ShowCalibrationRMS()
@@ -525,6 +531,12 @@ void SMetaHumanCalibrationGeneratorWindow::RunAutomaticFrameSelection()
 	FScopedSlowTask AutoFrameSelectionTask(FilteredFrameIndices.Num(), LOCTEXT("AutoFrameSelection_TaskMessage", "Running automatic frame selection process"));
 	AutoFrameSelectionTask.MakeDialog(true);
 
+	SMetaHumanCalibrationImageViewer::FPairString CameraNames = ImageViewer->GetCameraNames();
+	SMetaHumanCalibrationImageViewer::FPairVector Dimensions = ImageViewer->GetFrameDimensions();
+	TMap<FString, FIntVector2> Cameras;
+	Cameras.Add(CameraNames.Key, Dimensions.Key);
+	Cameras.Add(CameraNames.Value, Dimensions.Value);
+
 	for (int32 FrameIndex : FilteredFrameIndices)
 	{
 		if (AutoFrameSelectionTask.ShouldCancel())
@@ -532,35 +544,76 @@ void SMetaHumanCalibrationGeneratorWindow::RunAutomaticFrameSelection()
 			return;
 		}
 
-		FDetectedFrame DetectedFrame = DetectForFrame(FrameIndex);
-		if (DetectedFrame.IsEmpty())
-		{
-			for (int32 TryAttempt = 1; TryAttempt < 5; ++TryAttempt)
+		TPair<FString, FString> FramePair = ImageViewer->GetFramePath(FrameIndex);
+
+		TPromise<TPair<int32, FDetectedFrame>> Promise;
+		TFuture<TPair<int32, FDetectedFrame>> Future = Promise.GetFuture();
+
+		// Safe to capture this pointer because the Automatic Frame Selection process is a blocking process
+		// Note: Only 1 task in the queue because we are waiting for it to finish before kicking of the next one
+		auto Task = [this, &Promise, FramePair, Cameras, FrameIndex, FramePaths, FilteredFrameIndices]()
 			{
-				int32 NewFrameIndex = FrameIndex + TryAttempt;
+				int32 FrameIndexToTry = FrameIndex;
 
-				if (!FramePaths.Key.IsValidIndex(NewFrameIndex) ||
-					!FramePaths.Value.IsValidIndex(NewFrameIndex))
+				FDetectedFrame DetectedFrame = DetectForFrame(Cameras, FramePair);
+
+				if (DetectedFrame.IsEmpty())
 				{
-					break;
+					for (int32 TryAttempt = 1; TryAttempt < 5; ++TryAttempt)
+					{
+						FrameIndexToTry = FrameIndex + TryAttempt;
+
+						if (!FramePaths.Key.IsValidIndex(FrameIndexToTry) ||
+							!FramePaths.Value.IsValidIndex(FrameIndexToTry))
+						{
+							break;
+						}
+
+						if (FilteredFrameIndices.Contains(FrameIndexToTry))
+						{
+							break;
+						}
+
+						TPair<FString, FString> NewFramePair;
+						NewFramePair.Key = FramePaths.Key[FrameIndexToTry];
+						NewFramePair.Value = FramePaths.Value[FrameIndexToTry];
+
+						DetectedFrame = DetectForFrame(Cameras, NewFramePair);
+
+						if (!DetectedFrame.IsEmpty())
+						{
+							break;
+						}
+					}
 				}
 
-				if (FilteredFrameIndices.Contains(NewFrameIndex))
-				{
-					break;
-				}
+				Promise.SetValue({ FrameIndexToTry, DetectedFrame });
+			};
 
-				DetectedFrame = DetectForFrame(NewFrameIndex);
-				if (!DetectedFrame.IsEmpty())
-				{
-					break;
-				}
+		using namespace UE::Tasks;
+		Launch(UE_SOURCE_LOCATION, MoveTemp(Task), ETaskPriority::BackgroundNormal);
+
+		bool bCanceled = false;
+
+		while (!Future.WaitFor(FTimespan::FromMilliseconds(50)))
+		{
+			if (AutoFrameSelectionTask.ShouldCancel())
+			{
+				bCanceled = true;
+				break;
 			}
 		}
 
-		if (!DetectedFrame.IsEmpty())
+		TPair<int32, FDetectedFrame> DetectedFrame = Future.Get();
+
+		if (!DetectedFrame.Value.IsEmpty())
 		{
-			DetectedFrames.Add(FrameIndex, MoveTemp(DetectedFrame));
+			DetectedFrames.Add(DetectedFrame.Key, MoveTemp(DetectedFrame.Value));
+		}
+
+		if (bCanceled)
+		{
+			return;
 		}
 
 		AutoFrameSelectionTask.EnterProgressFrame();
@@ -637,6 +690,39 @@ SMetaHumanCalibrationGeneratorWindow::DetectForFrame(int32 InFrame)
 
 	TOptional< FMetaHumanCalibrationPatternDetector::FDetectedFrame> FrameOpt =
 		PatternDetector->DetectPattern(CameraNames, ImageViewer->GetFramePath(InFrame), State->Options->SharpnessThreshold);
+
+	if (FrameOpt.IsSet())
+	{
+		return FrameOpt.GetValue();
+	}
+
+	return FMetaHumanCalibrationPatternDetector::FDetectedFrame();
+}
+
+FMetaHumanCalibrationPatternDetector::FDetectedFrame
+SMetaHumanCalibrationGeneratorWindow::DetectForFrame(const TMap<FString, FIntVector2>& InCameras, const TPair<FString, FString>& InPath)
+{
+	FMetaHumanCalibrationPatternDetector::FPatternInfo PatternInfo =
+	{
+		.Width = State->Config->BoardPatternWidth - 1,
+		.Height = State->Config->BoardPatternHeight - 1,
+		.SquareSize = State->Config->BoardSquareSize
+	};
+
+	TUniquePtr<FMetaHumanCalibrationPatternDetector> PatternDetector =
+		FMetaHumanCalibrationPatternDetector::CreateFromNew(PatternInfo, InCameras, GetDefault<UMetaHumanCalibrationGeneratorSettings>()->ScaleFactor);
+
+	TArray<FString> CameraNamesArray;
+	InCameras.GetKeys(CameraNamesArray);
+
+	check(InCameras.Num() == 2);
+
+	TPair<FString, FString> CameraNames;
+	CameraNames.Key = CameraNamesArray[0];
+	CameraNames.Value = CameraNamesArray[1];
+
+	TOptional< FMetaHumanCalibrationPatternDetector::FDetectedFrame> FrameOpt =
+		PatternDetector->DetectPattern(CameraNames, InPath, State->Options->SharpnessThreshold);
 
 	if (FrameOpt.IsSet())
 	{

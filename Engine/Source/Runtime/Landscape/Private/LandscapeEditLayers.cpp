@@ -342,6 +342,9 @@ FAutoConsoleCommand CmdLandscapeForceLayersFullUpdate(
 	TEXT("Trigger an edit layers update for all (no argument) or a specific set of landscapes (partial name match based on the strings passed in argument).\n"),
 	FConsoleCommandWithArgsDelegate::CreateStatic(&LandscapeForceLayersFullUpdate));
 
+
+ENUM_CLASS_FLAGS(ALandscape::EPrepareTextureResourcesLimitedMode);
+
 struct FLandscapeDirty
 {
 	FLandscapeDirty()
@@ -1445,8 +1448,8 @@ void ALandscape::CopyDataToEditLayer(ALandscapeProxy* InProxy, const FGuid& InSo
 
 	InProxy->Modify();
 
-	const ULandscapeEditLayerBase* DestEditLayer = InDestEditLayerGuid.IsValid() ? GetEditLayerConst(InDestEditLayerGuid) : GetEditLayerConst(0);
-	if (DestEditLayer == nullptr || !Cast<ULandscapeEditLayerPersistent>(DestEditLayer))
+	const ULandscapeEditLayerBase* FinalDestEditLayer = InDestEditLayerGuid.IsValid() ? GetEditLayerConst(InDestEditLayerGuid) : GetEditLayerConst(0);
+	if (FinalDestEditLayer == nullptr || !Cast<ULandscapeEditLayerPersistent>(FinalDestEditLayer))
 	{
 		UE_LOG(LogLandscape, Error, TEXT("CopyDataToEditLayer: Failed to copy data to destination layer for proxy %s. Destination edit layer is not found in ALandscape or does not support persistent edit layer data"), *InProxy->GetName());
 		return;
@@ -1457,7 +1460,17 @@ void ALandscape::CopyDataToEditLayer(ALandscapeProxy* InProxy, const FGuid& InSo
 
 	for (ULandscapeComponent* Component : InProxy->LandscapeComponents)
 	{
-		Component->CopyComponentDataToEditLayer(InSourceEditLayerGuid, DestEditLayer->GetGuid(), bInUseObsoleteLayerData, ProcessedHeightmaps, ProcessedWeightmaps);
+		// During an auto-conversion to edit layers all registered components should have synchronized the ALandscape edit layers property by now
+		// It appears some legacy maps may load improperly (see MapCheck_Message_LandscapeLazyObjectPtrDeprecation_Warning) resulting in edit layers not synching before this point
+		// To avoid crashing, we defensively (and safely) create the edit layer here before copying data
+		FLandscapeLayerComponentData* DestLayerComponentData = Component->GetLayerData(FinalDestEditLayer->GetGuid());
+		if (DestLayerComponentData == nullptr || !DestLayerComponentData->IsInitialized())
+		{
+			InProxy->AddLayer(FinalDestEditLayer->GetGuid());
+			UE_LOG(LogLandscape, Warning, TEXT("CopyDataToEditLayer: Defensively creating edit layer before data copy. It's expected this layer should have already been created via FixupSharedData. Other shared properties may not have upgraded properly!"), *GetName());
+		}
+
+		Component->CopyComponentDataToEditLayer(InSourceEditLayerGuid, FinalDestEditLayer->GetGuid(), bInUseObsoleteLayerData, ProcessedHeightmaps, ProcessedWeightmaps);
 	}
 
 	RequestLayersContentUpdateForceAll();
@@ -1840,15 +1853,17 @@ TArray<FLandscapeLayersCopyReadbackTextureParams> PrepareLandscapeLayersCopyRead
 	return Result;
 }
 
-bool ALandscape::PrepareTextureResourcesLimited(bool bInWaitForStreaming)
+bool ALandscape::PrepareTextureResourcesLimited(EPrepareTextureResourcesLimitedMode Mode)
 {
 	// Rate-limit to once per frame. Note that commandlets don't advance the frame counter.
-	//  Also, force it when bInWaitForStreaming is true, so that we don't prevent new textures from being prepared in case PrepareTextureResourcesLimited is called 
-	//  multiple times in the same frame with some new textures being created in-between (e.g. when creating a large WP landscape via multiple successive regions)
-	if (bInWaitForStreaming || (GFrameNumber != LastPrepareTextureResourcesCalled) || IsRunningCommandlet())
+	// Also, force it when bInWaitForStreaming is true, so that we don't prevent new textures from being prepared in case PrepareTextureResourcesLimited is called 
+	// multiple times in the same frame with some new textures being created in-between (e.g. when creating a large WP landscape via multiple successive regions)
+	if (EnumHasAnyFlags(Mode, EPrepareTextureResourcesLimitedMode::BypassRateLimit | EPrepareTextureResourcesLimitedMode::WaitForStreaming)
+		|| (GFrameNumber != LastPrepareTextureResourcesCalled)
+		|| IsRunningCommandlet())
 	{
 		LastPrepareTextureResourcesCalled = GFrameNumber;
-		bLastPrepareTextureResourcesResult = PrepareTextureResources(bInWaitForStreaming);
+		bLastPrepareTextureResourcesResult = PrepareTextureResources(EnumHasAnyFlags(Mode, EPrepareTextureResourcesLimitedMode::WaitForStreaming));
 	}
 	return bLastPrepareTextureResourcesResult;
 }
@@ -7253,8 +7268,14 @@ void ALandscape::UpdateLayersContent(bool bInWaitForStreaming, bool bInSkipMonit
 		LayerUpdateCount--;
 	};
 
-	// Note : no early-out allowed before this : even if not actually updating edit layers, we need to poll our resources in order to make sure we register to streaming events when needed: 
-	bool bResourcesReady = PrepareTextureResourcesLimited(bInWaitForStreaming);
+	// Note : no early-out allowed before this : even if not actually updating edit layers, we need to poll our resources in order to make sure we register to streaming events when needed:
+	// Always bypass the rate limit on PrepareTextureResources from here.  The rate limit is to prevent hammering many times per frame from physical material updates.
+	EPrepareTextureResourcesLimitedMode PrepareFlags = EPrepareTextureResourcesLimitedMode::BypassRateLimit;
+	if (bInWaitForStreaming)
+	{
+		PrepareFlags |= EPrepareTextureResourcesLimitedMode::WaitForStreaming;
+	}
+	bool bResourcesReady = PrepareTextureResourcesLimited(PrepareFlags);
 
 	ULandscapeInfo* LandscapeInfo = GetLandscapeInfo();
 	if (!CanUpdateLayersContent())
@@ -7660,10 +7681,6 @@ void ALandscape::ForceLayersFullUpdate()
 	StreamingManagers.UpdateResourceStreaming(GetWorld()->GetDeltaSeconds(), /* bProcessEverything */ true);
 	StreamingManagers.BlockTillAllRequestsFinished();
 
-	// Reset the frame number for limiting PrepareTextureResourcesLimited in case ForceLayersFullUpdate is called 
-	//  multiple times in a single frame (for safety, mostly, because the frame number is bypassed when bWaitForStreaming is true)
-	LastPrepareTextureResourcesCalled = 0;
-
 	RequestSplineLayerUpdate();
 	RequestLayersContentUpdateForceAll();
 	ForceUpdateLayersContent();
@@ -7867,8 +7884,7 @@ TMap<FGuid, FName> ALandscapeProxy::GetObsoleteEditLayersInComponents()
 {
 	TMap<FGuid, FName> ObsoleteEditLayers;
 
-	ULandscapeSubsystem* LandscapeSubsystem = GetWorld()->GetSubsystem<ULandscapeSubsystem>();
-	if (!LandscapeSubsystem || !GetLandscapeActor())
+	if (!GetLandscapeActor())
 	{
 		UE_LOG(LogLandscape, Error, TEXT("GetObsoleteEditLayersInComponents: Cannot get obsolete edit layer data until proxy is registered with parent ALandscape."));
 		return ObsoleteEditLayers;

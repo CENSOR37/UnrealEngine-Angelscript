@@ -147,7 +147,7 @@ void FPCGGraphExecutionInspection::StoreInspectionData(const FPCGStack* InStack,
 				{
 					if (FPCGDataCollection* CollectionInCache = InOutInspectionCache.Find(Stack))
 					{
-						CollectionInCache->TaggedData.Append(PinDataCollection.TaggedData);
+						(*CollectionInCache) += PinDataCollection;
 					}
 					else
 					{
@@ -284,6 +284,7 @@ bool FPCGGraphExecutionInspection::DidNodeTriggerCPUToGPUUpload(const UPCGNode* 
 
 void FPCGGraphExecutionInspection::AddReferencedObjects(FReferenceCollector& Collector)
 {
+	FReadScopeLock ReadLock(InspectionCacheLock);
 	for (auto& Pair : InspectionCache)
 	{
 		Pair.Value.AddReferences(Collector);

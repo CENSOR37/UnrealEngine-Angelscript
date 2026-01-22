@@ -4159,27 +4159,21 @@ const TArray<FRigDirectManipulationTarget> FControlRigBaseEditor::GetDirectManip
 
 const TArray<TSharedPtr<FString>>& FControlRigBaseEditor::GetDirectManipulationTargetTextList() const
 {
-	if(DirectManipulationTextList.IsEmpty())
-	{
-		const TArray<FRigDirectManipulationTarget> Targets = GetDirectManipulationTargets();
-		for(const FRigDirectManipulationTarget& Target : Targets)
-		{
-			DirectManipulationTextList.Emplace(new FString(Target.Name));
-		}
-	}
 	return DirectManipulationTextList;
 }
 
 void FControlRigBaseEditor::RefreshDirectManipulationTextList()
 {
-	DirectManipulationTextList.Reset();
-	(void)GetDirectManipulationTargetTextList();
-	if(DirectManipulationCombo.IsValid())
+	if (DirectManipulationCombo.IsValid())
 	{
-		ExecuteOnGameThread(UE_SOURCE_LOCATION, [this]()
+		DirectManipulationTextList.Reset();
+		for (const FRigDirectManipulationTarget& Target : GetDirectManipulationTargets())
 		{
-			DirectManipulationCombo->RefreshOptions();
-		});
+			DirectManipulationTextList.Emplace(new FString(Target.Name));
+		}
+
+		DirectManipulationCombo->ClearSelection();
+		DirectManipulationCombo->RefreshOptions();
 	}
 }
 

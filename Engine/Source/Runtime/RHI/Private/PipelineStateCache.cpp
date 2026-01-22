@@ -372,7 +372,7 @@ static FAutoConsoleVariableRef CVarPrecompileThreadPoolThreadPriority(
 	TEXT("Thread priority for the PSO precompile pool"),
 	ECVF_RenderThreadSafe);
 
-int32 GPSOPrecacheKeepInMemoryUntilUsed = 0;
+int32 GPSOPrecacheKeepInMemoryUntilUsed = 2;
 static FAutoConsoleVariableRef CVarPSOPrecacheKeepInMemoryUntilUsed(
 	TEXT("r.PSOPrecache.KeepInMemoryUntilUsed"),
 	GPSOPrecacheKeepInMemoryUntilUsed,
@@ -393,7 +393,7 @@ static FAutoConsoleVariableRef CVarPSOPrecacheKeepInMemoryGraphicsMaxNum(
 	TEXT("If set to 0, no limit will be applied (not recommended outside of testing, as it can cause unbounded memory usage)."),
 	ECVF_RenderThreadSafe);
 
-int32 GPSOPrecacheKeepInMemoryComputeMaxNum = 200;
+int32 GPSOPrecacheKeepInMemoryComputeMaxNum = 1000;
 static FAutoConsoleVariableRef CVarPSOPrecacheKeepInMemoryComputeMaxNum(
 	TEXT("r.PSOPrecache.KeepInMemoryComputeMaxNum"),
 	GPSOPrecacheKeepInMemoryComputeMaxNum,

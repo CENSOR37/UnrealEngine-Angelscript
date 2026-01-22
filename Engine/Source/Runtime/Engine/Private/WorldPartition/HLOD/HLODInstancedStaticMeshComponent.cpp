@@ -42,7 +42,6 @@ void FHLODISMComponentDescriptor::InitFrom(const UStaticMeshComponent* Component
 	// Improve instance batching by ignoring some of the fields that aren't relevant for HLOD
 	Mobility = EComponentMobility::Static;
 	bHasCustomNavigableGeometry = EHasCustomNavigableGeometry::No;
-	HLODBatchingPolicy = EHLODBatchingPolicy::Instancing;
 	bSelectable = true;
 	bHasPerInstanceHitProxies = false;
 	bConsiderForActorPlacementWhenHidden = false;
@@ -51,7 +50,7 @@ void FHLODISMComponentDescriptor::InitFrom(const UStaticMeshComponent* Component
 	bOverrideNavigationExport = false;
 	bForceNavigationObstacle = false;
 	bCanEverAffectNavigation = false;
-	bFillCollisionUnderneathForNavmesh = false;	
+	bFillCollisionUnderneathForNavmesh = false;
 
 	// Force the correct ISM component class as it can be changed by the parent InitFrom() implementation
 	ComponentClass = UHLODBuilder::GetInstancedStaticMeshComponentClass();
