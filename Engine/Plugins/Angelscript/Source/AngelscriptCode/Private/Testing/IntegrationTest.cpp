@@ -419,12 +419,11 @@ bool FExitTest::Update()
 	}
 
 	// Destroy the terminator to force a test exit
-	if (Terminator->Ready())
+	if (IsValid(Terminator) && Terminator->Ready())
 	{
 		Terminator->Destroy();
 		Terminator->ConditionalBeginDestroy();
-
-		return true;
+		Terminator = nullptr;
 	}
 
 	return false;
