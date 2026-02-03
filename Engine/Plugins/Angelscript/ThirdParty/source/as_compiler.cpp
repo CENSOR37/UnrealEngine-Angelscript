@@ -18289,27 +18289,30 @@ void asCCompiler::PerformFunctionCall(int funcId, asCExprContext *ctx, bool isCo
 		else if (descr->traits.GetTrait(asTRAIT_CONSTRUCTOR) && descr->objectType != nullptr)
 			ctx->noDiscardFunction = descr->objectType->GetName();
 	}
-	else if (!descr->traits.GetTrait(asTRAIT_ALLOWDISCARD))
+	else
 	{
-		if (descr->returnType.GetTokenType() != ttVoid
-			&& ((descr->objectType != nullptr && descr->IsReadOnly())
-				|| descr->traits.GetTrait(asTRAIT_MIXIN))
-			&& FAngelscriptManager::Get().ConfigSettings->bWarnOnUnusedReturnValueForConstMethods)
+		if (!descr->traits.GetTrait(asTRAIT_ALLOWDISCARD))
 		{
-			bool bAllParamsAreConst = true;
-			for (int i = 0, Count = descr->parameterTypes.GetLength(); i < Count; ++i)
+			if (descr->returnType.GetTokenType() != ttVoid
+				&& ((descr->objectType != nullptr && descr->IsReadOnly())
+					|| descr->traits.GetTrait(asTRAIT_MIXIN))
+				&& FAngelscriptManager::Get().ConfigSettings->bWarnOnUnusedReturnValueForConstMethods)
 			{
-				const asCDataType& ParamType = descr->parameterTypes[i];
-				if ((ParamType.IsReference() && !ParamType.IsReadOnly())
-					|| (ParamType.IsObject() && ParamType.IsReferenceType() && !ParamType.IsObjectConst()))
+				bool bAllParamsAreConst = true;
+				for (int i = 0, Count = descr->parameterTypes.GetLength(); i < Count; ++i)
 				{
-					bAllParamsAreConst = false;
-					break;
+					const asCDataType& ParamType = descr->parameterTypes[i];
+					if ((ParamType.IsReference() && !ParamType.IsReadOnly())
+						|| (ParamType.IsObject() && ParamType.IsReferenceType() && !ParamType.IsObjectConst()))
+					{
+						bAllParamsAreConst = false;
+						break;
+					}
 				}
-			}
 
-			if (bAllParamsAreConst)
-				ctx->noDiscardExpression = true;
+				if (bAllParamsAreConst)
+					ctx->noDiscardExpression = true;
+			}
 		}
 
 		ctx->noDiscardFunction.Clear();
