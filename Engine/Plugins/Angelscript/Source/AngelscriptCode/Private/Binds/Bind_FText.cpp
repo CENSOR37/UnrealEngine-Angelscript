@@ -215,7 +215,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FText_Operations(FAngelscriptB
 
 	{
 		FAngelscriptBinds::FNamespace ns("FText");
-		FAngelscriptBinds::BindGlobalFunction("FText FromStringTable(const FName InTableId, const FString& InKey, const EStringTableLoadingPolicy InLoadingPolicy = EStringTableLoadingPolicy::FindOrLoad) no_discard", FUNC_TRIVIAL(FText::FromStringTable));
+		FAngelscriptBinds::BindGlobalFunction("FText FromStringTable(const FName& TableId, const FString& Key, EStringTableLoadingPolicy LoadingPolicy = EStringTableLoadingPolicy::FindOrLoad) no_discard",
+			[](const FName& InTableId, const FString& InKey, EStringTableLoadingPolicy InLoadingPolicy) -> FText
+			{
+				return FText::FromStringTable(InTableId, InKey, InLoadingPolicy);
+			}
+		);
+
 		FAngelscriptBinds::BindGlobalFunction("FText FromName(const FName& Val) no_discard", FUNC_TRIVIAL(FText::FromName));
 		FAngelscriptBinds::BindGlobalFunction("FText FromString(const FString& Val) no_discard", FUNCPR_TRIVIAL(FText, FText::FromString, (const FString&)));
 		FAngelscriptBinds::BindGlobalFunction("FText AsCultureInvariant(const FString& Val) no_discard", [](const FString& Val) -> FText { return FText::AsCultureInvariant(Val); });
