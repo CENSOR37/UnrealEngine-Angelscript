@@ -1507,6 +1507,31 @@ void HardCodeCallingMetaForUnrealStructs()
 }
 #endif // AS_USE_BIND_DB
 
+struct FLiteralStructType : TAngelscriptCppType<FScriptStructType>
+{
+	virtual FString GetAngelscriptTypeName() const override
+	{
+		return TEXT("TStructType");
+	}
+
+	bool CanQueryPropertyType() const override
+	{
+		return false;
+	}
+
+	bool DescribesCompleteType(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return Usage.SubTypes.Num() >= 1 && Usage.SubTypes[0].IsValid();
+	}
+
+	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
+	{
+		OutCppForm.CppType = TEXT("FScriptStructType");
+		OutCppForm.TemplateObjectForm = TEXT("FScriptStructType");
+		return true;
+	}
+};
+
 /*
  * Bind TStructType<> template
  * This is primarily used for encoding type information for structs within the AS compiler, to maintain
@@ -1537,6 +1562,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TStructType_Declaration((int32
 		}
 		return true;
 	});
+
+	auto LiteralStructType = MakeShared<FLiteralStructType>();
+	FAngelscriptType::Register(LiteralStructType);
 });
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TStructType((int32)FAngelscriptBinds::EOrder::Late-10, []

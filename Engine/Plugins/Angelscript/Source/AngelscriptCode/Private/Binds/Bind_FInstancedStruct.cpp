@@ -1,11 +1,12 @@
 #include "StructUtils/InstancedStruct.h"
 #include "AngelscriptBinds/Bind_Helpers.h"
+#include "ClassGenerator/ASStruct.h"
 
 #include "AngelscriptDocs.h"
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
 
-void FAngelscriptInstancedStructHelpers::InitializeAs_Struct(FInstancedStruct* Self, const uint8* Data, const int TypeId)
+void FAngelscriptInstancedStructHelpers::InitializeAs_Struct(FInstancedStruct* Self, void* Data, const int TypeId)
 {
 	const UStruct* StructDef = FAngelscriptManager::Get().GetUnrealStructFromAngelscriptTypeId(TypeId);
 	if (StructDef == nullptr)
@@ -21,15 +22,16 @@ void FAngelscriptInstancedStructHelpers::InitializeAs_Struct(FInstancedStruct* S
 		return;
 	}
 
-	Self->InitializeAs(ScriptStructDef, Data);
+	Self->InitializeAs(ScriptStructDef, (uint8*)Data);
 }
 
-void* FAngelscriptInstancedStructHelpers::GetMemory(FInstancedStruct* Self, const UScriptStruct* StructType)
+static FScriptStructWildcard InstancedStructEmptyWildcard;
+FScriptStructWildcard& FAngelscriptInstancedStructHelpers::GetMemory(FInstancedStruct* Self, const UScriptStruct* StructType)
 {
 	if (!Self->IsValid())
 	{
 		FAngelscriptManager::Throw("Source is empty or not valid. Check `IsValid()` before trying to `Get()` the underlying struct.");
-		return nullptr;
+		return InstancedStructEmptyWildcard;
 	}
 
 	if (StructType != Self->GetScriptStruct())
@@ -37,13 +39,13 @@ void* FAngelscriptInstancedStructHelpers::GetMemory(FInstancedStruct* Self, cons
 		const FString Debug =
 			FString::Printf(TEXT("Mismatching types. FInstancedStruct contains a %s but tried to Get a %s."), *Self->GetScriptStruct()->GetStructCPPName(), *StructType->GetStructCPPName());
 		FAngelscriptManager::Throw(TCHAR_TO_ANSI(*Debug));
-		return nullptr;
+		return InstancedStructEmptyWildcard;
 	}
 
-	return (void*)Self->GetMemory();
+	return *(FScriptStructWildcard*)Self->GetMemory();
 }
 
-FInstancedStruct FAngelscriptInstancedStructHelpers::Make(const uint8* Data, const int TypeId)
+FInstancedStruct FAngelscriptInstancedStructHelpers::Make(void* Data, const int TypeId)
 {
 	const UStruct* StructDef = FAngelscriptManager::Get().GetUnrealStructFromAngelscriptTypeId(TypeId);
 	if (StructDef == nullptr)
@@ -60,11 +62,11 @@ FInstancedStruct FAngelscriptInstancedStructHelpers::Make(const uint8* Data, con
 	}
 
 	FInstancedStruct InstancedStruct;
-	InstancedStruct.InitializeAs(ScriptStructDef, Data);
+	InstancedStruct.InitializeAs(ScriptStructDef, (uint8*)Data);
 	return InstancedStruct;
 }
 
-void FAngelscriptInstancedStructHelpers::ImplicitConstructAnyStruct(FAngelscriptAnyStructParameter* Self, const uint8* Data, const int TypeId)
+void FAngelscriptInstancedStructHelpers::ImplicitConstructAnyStruct(FAngelscriptAnyStructParameter* Self, void* Data, const int TypeId)
 {
 	new(Self) FAngelscriptAnyStructParameter();
 
@@ -82,7 +84,7 @@ void FAngelscriptInstancedStructHelpers::ImplicitConstructAnyStruct(FAngelscript
 		return;
 	}
 
-	Self->InstancedStruct.InitializeAs(ScriptStructDef, Data);
+	Self->InstancedStruct.InitializeAs(ScriptStructDef, (uint8*)Data);
 }
 
 void FAngelscriptInstancedStructHelpers::ImplicitConstructAnyStructFromInstancedStruct(FAngelscriptAnyStructParameter* Self, const FInstancedStruct& InstancedStruct)
@@ -122,7 +124,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FInstancedStruct(
 
 		FInstancedStruct_.Method(
 			"void Get(?&out Struct) const",
-			[](const FInstancedStruct* Self, uint8* Data, int TypeId)
+			[](const FInstancedStruct* Self, void* Data, int TypeId)
 			{
 				if (!Self->IsValid())
 				{

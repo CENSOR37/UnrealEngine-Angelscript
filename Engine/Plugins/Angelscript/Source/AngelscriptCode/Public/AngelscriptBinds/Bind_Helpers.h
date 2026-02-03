@@ -235,16 +235,16 @@ struct ANGELSCRIPTCODE_API FAngelscriptStructTypeHelpers
 
 struct ANGELSCRIPTCODE_API FAngelscriptInstancedStructHelpers
 {
-	static FInstancedStruct Make(const uint8* Data, const int TypeId);
-	static void ImplicitConstructAnyStruct(FAngelscriptAnyStructParameter* Self, const uint8* Data, const int TypeId);
+	static FInstancedStruct Make(void* Data, const int TypeId);
+	static void ImplicitConstructAnyStruct(FAngelscriptAnyStructParameter* Self, void* Data, const int TypeId);
 	static void ImplicitConstructAnyStructFromInstancedStruct(FAngelscriptAnyStructParameter* Self, const FInstancedStruct& InstancedStruct);
-	static void InitializeAs_Struct(FInstancedStruct* Self, const uint8* Data, const int TypeId);
+	static void InitializeAs_Struct(FInstancedStruct* Self, void* Data, const int TypeId);
 	static void InitializeAs_Default(FInstancedStruct* Self, UScriptStruct* StructType)
 	{
 		Self->InitializeAs(StructType);
 	}
 
-	static void* GetMemory(FInstancedStruct* Self, const UScriptStruct* StructType);
+	static struct FScriptStructWildcard& GetMemory(FInstancedStruct* Self, const UScriptStruct* StructType);
 
 	static bool Contains(FInstancedStruct* Self, const UScriptStruct* StructType)
 	{
