@@ -262,7 +262,7 @@ struct FSoftClassPtrType : public FBaseSoftReferenceType
 
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
-		UClass* MetaClass = GetClassOfObject(Usage);
+		UClass* MetaClass = GetSubTypeClass(Usage);
 		if (MetaClass != nullptr)
 		{
 			FString ClassHeaderPath = FAngelscriptBindDatabase::GetSourceHeader(MetaClass);
