@@ -374,6 +374,8 @@ public:
 	class FAngelscriptDebugServer* DebugServer = nullptr;
 	bool IsEvaluatingDebuggerWatch();
 #endif
+	
+	void BroadcastDebugDatabase() const;
 
 	FCriticalSection CompilationLock;
 

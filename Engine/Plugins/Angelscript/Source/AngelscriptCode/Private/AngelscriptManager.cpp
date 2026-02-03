@@ -3071,6 +3071,16 @@ bool FAngelscriptManager::IsEvaluatingDebuggerWatch()
 }
 #endif
 
+void FAngelscriptManager::BroadcastDebugDatabase() const
+{
+#if WITH_AS_DEBUGSERVER
+	if (DebugServer == nullptr)
+		return;
+	
+	DebugServer->BroadcastDebugDatabase();
+#endif
+}
+
 FString FAngelscriptManager::FormatDiagnostics()
 {
 	// Prefer to display errors above warnings

@@ -132,12 +132,6 @@ void AngelscriptReloadGameplayTags()
 {
 	if (Bind_AddNewGameplayTags())
 	{
-#if WITH_AS_DEBUGSERVER
-		FAngelscriptDebugServer* DebugServer = FAngelscriptManager::Get().DebugServer;
-		if (DebugServer != nullptr)
-		{
-			DebugServer->BroadcastDebugDatabase();
-		}
-#endif
+		FAngelscriptManager::Get().BroadcastDebugDatabase();
 	}
 }
