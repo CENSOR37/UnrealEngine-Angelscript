@@ -115,10 +115,6 @@
 
 class SWidget;
 
-// AS FIX (PG): Open Angelscript source file when double-clicking on a script node
-#include "SourceCodeNavigation.h"
-// END AS FIX
-
 #define LOCTEXT_NAMESPACE "BehaviorTreeEditor"
 
 const FName FBehaviorTreeEditor::BehaviorTreeMode(TEXT("BehaviorTree"));

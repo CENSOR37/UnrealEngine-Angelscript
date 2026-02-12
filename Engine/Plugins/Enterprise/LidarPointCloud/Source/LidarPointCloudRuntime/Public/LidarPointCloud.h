@@ -389,7 +389,7 @@ public:
 
 	/** Applies the given color to all points */
 	UFUNCTION(BlueprintCallable, Category = "Lidar Point Cloud")
-	void ApplyColorToAllPoints(const FColor& NewColor, bool bVisibleOnly) { Octree.ApplyColorToAllPoints(NewColor, bVisibleOnly); }
+	void ApplyColorToAllPoints(const FColor& NewColor, const bool& bVisibleOnly) { Octree.ApplyColorToAllPoints(NewColor, bVisibleOnly); }
 
 	/** Applies the given color to all points within the sphere */
 	UFUNCTION(BlueprintCallable, Category = "Lidar Point Cloud")

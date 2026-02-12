@@ -1080,7 +1080,9 @@ void FKCHandler_CallFunction::Compile(FKismetFunctionContext& Context, UEdGraphN
 void FKCHandler_CallFunction::CheckIfFunctionIsCallable(UFunction* Function, FKismetFunctionContext& Context, UEdGraphNode* Node)
 {
 	// Verify that the function is a Blueprint callable function (in case a BlueprintCallable specifier got removed)
-	if (!Function->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintEvent) && (Function->GetOuter() != Context.NewClass)) // HAZE FIX (JM) - Allow BlueprintImplementableEvent functions to be called from other blueprints
+// HAZE FIX (JM): Allow BlueprintImplementableEvent functions to be called from other blueprints
+	if (!Function->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintEvent) && (Function->GetOuter() != Context.NewClass))
+// END HAZE FIX
 	{
 		const bool bIsParentFunction = Node && Node->IsA<UK2Node_CallParentFunction>();
 		if (!bIsParentFunction && Function->GetName().Find(UEdGraphSchema_K2::FN_ExecuteUbergraphBase.ToString()))

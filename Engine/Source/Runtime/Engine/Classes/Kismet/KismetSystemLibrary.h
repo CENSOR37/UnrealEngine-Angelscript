@@ -894,9 +894,11 @@ class UKismetSystemLibrary : public UBlueprintFunctionLibrary
 	 * @param InitialStartDelayVariance	Use this to add some variance to when the timer starts in lieu of doing a random range on the InitialStartDelay input, in seconds.
 	 * @return							The timer handle to pass to other timer functions to manipulate this timer.
 	 */
+// HAZE FIX(LV): Input FName instead of FString
 	UFUNCTION(BlueprintCallable, meta=(DisplayName = "Set Timer by Function Name", ScriptName = "SetTimer", DefaultToSelf = "Object", AdvancedDisplay="InitialStartDelay, InitialStartDelayVariance"), Category="Utilities|Time")
 	static ENGINE_API FTimerHandle K2_SetTimer(UObject* Object, FName FunctionName, float Time, bool bLooping, bool bMaxOncePerFrame = false, float InitialStartDelay = 0.f, float InitialStartDelayVariance = 0.f);
-	// HAZE FIX(LV): Input FName instead of FString              |^|
+	// FName instead of FString                                  |^|
+// END HAZE FIX
 
 	/**
 	 * Set a timer to execute a delegate on the next tick.

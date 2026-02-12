@@ -1066,14 +1066,6 @@ ECompilationResult::Type FHotReloadModule::RebindPackagesInternal(const TArray<U
 }
 
 #if WITH_ENGINE
-namespace {
-	static TArray<TPair<UClass*, UClass*> >& GetClassesToReinstance()
-	{
-		static TArray<TPair<UClass*, UClass*> > Data;
-		return Data;
-	}
-}
-
 void FHotReloadModule::RegisterForReinstancing(UClass* OldClass, UClass* NewClass, EHotReloadedClassFlags Flags)
 {
 	

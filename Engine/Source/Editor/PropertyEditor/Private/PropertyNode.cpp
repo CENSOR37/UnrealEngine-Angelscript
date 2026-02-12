@@ -344,7 +344,6 @@ void FPropertyNode::InitNode(const FPropertyNodeInitParams& InitParams)
 		bIsEditInlineNew |= InitParams.bCreateDisableEditOnInstanceNodes && bIsObjectOrInterface && GotReadAddresses && MyProperty->HasMetaData(Name_EditInlineDefaults);
 		// END HAZE FIX
 
-
 		if (bIsEditInlineNew)
 		{
 			SetNodeFlags(EPropertyNodeFlags::EditInlineNew, true);

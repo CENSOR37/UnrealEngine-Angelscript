@@ -19,9 +19,11 @@ class UUserDefinedEnum;
 
 class FEnumEditorUtils
 {
-public: // HAHAHA HAZE FIX (LV)
+// HAZE FIX(LV)
+public:
 	static UNREALED_API void PrepareForChange(UUserDefinedEnum* Enum);
 	static UNREALED_API void BroadcastChanges(const UUserDefinedEnum* Enum, const TArray<TPair<FName, int64>>& OldNames, bool bResolveData = true);
+// END HAZE FIX
 
 	/** copy full enumeratos names from given enum to OutEnumNames, the last '_MAX' enumerator is skipped */
 	static void CopyEnumeratorsWithoutMax(const UEnum* Enum, TArray<TPair<FName, int64>>& OutEnumNames);

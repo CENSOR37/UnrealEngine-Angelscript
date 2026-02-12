@@ -218,10 +218,12 @@ FPackageIndex FLinkerSave::MapObject(TObjectPtr<const UObject> Object, bool bVal
 					const bool IsNativeDep = FPackageName::IsScriptPackage(ImpExpObjectNameString);
 					if (!IsNativeDep)
 					{
+// AS FIX(LV): Commented out by ba820741ebbca562aa4302a567af1962cceca7b4, not clear if this can be reverted ~7 years on.
 						/*UE_LOG(LogLinker, Fatal, TEXT("Attempt to map an object during save that was not listed as a dependency. Saving Export %d %s in %s. Missing Dep on %s %s."),
 							CurrentlySavingExport.ForDebugging(), *SavingExport.ObjectName.ToString(), *GetArchiveName(),
 							Found->IsExport() ? TEXT("Export") : TEXT("Import"), *ImpExpObjectNameString
 							);*/
+// END AS FIX
 					}
 				}
 			}

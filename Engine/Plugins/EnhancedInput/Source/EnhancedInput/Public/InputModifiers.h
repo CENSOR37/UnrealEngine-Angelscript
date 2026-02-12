@@ -42,8 +42,10 @@ public:
 	 * Will be called by each modifier in the modifier chain
 	 * @param CurrentValue - The modified value returned by the previous modifier in the chain, or the base raw value if this is the first modifier in the chain.
 	 */
+// AS FIX(LV): Remove const to work around UHT weirdness because the _Implementation is NOT const
 	UFUNCTION(BlueprintCallable, BlueprintNativeEvent, Category = "Modifier")
-	UE_API FInputActionValue ModifyRaw(const UEnhancedPlayerInput* PlayerInput, FInputActionValue CurrentValue, float DeltaTime); // AS FIX(LV): Remove const to work around UHT weirdness because the _Implementation is NOT const
+	UE_API FInputActionValue ModifyRaw(const UEnhancedPlayerInput* PlayerInput, FInputActionValue CurrentValue, float DeltaTime);
+// END AS FIX
 
 	/**
 	 * Helper to allow debug visualization of the modifier.

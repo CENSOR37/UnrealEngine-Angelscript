@@ -439,7 +439,7 @@ private:
 
 	/** Object this object resides in. */
 	ObjectPtr_Private::TNonAccessTrackedObjectPtr<UObject>						OuterPrivate;
-
+	
 	friend class FBlueprintCompileReinstancer;
 	friend class FVerseObjectClassReplacer;
 	friend class FContextObjectManager;

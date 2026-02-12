@@ -196,7 +196,7 @@ struct FReplaceReferenceHelper
 		{
 			if (UObject* NewSubObj = NewOuter->GetDefaultSubobjectByName(OldSubObj->GetFName()))
 			{
-				// AS FIX(LV): We call this duplicately sometimes during hotreloadse
+				// AS FIX(LV): We call this duplicately sometimes during hotreloads
 				if (!OldToNewInstanceMap.Contains(OldSubObj))
 				{
 					OldToNewInstanceMap.Add(OldSubObj, NewSubObj);
@@ -2554,7 +2554,7 @@ static void ReplaceActorHelper(AActor* OldActor, UClass* OldClass, UObject*& New
 	}
 	UEngine::CopyPropertiesForUnrelatedObjects(OldActor, NewActor, Params);
 
-	// HAZE FIX(LV): Make sure our root actor isn't attached to anything in this actor, or we have a problem
+// HAZE FIX(LV): Make sure our root actor isn't attached to anything in this actor, or we have a problem
 	if (auto* SceneRoot = NewActor->GetRootComponent())
 	{
 		if (auto* AttachedTo = SceneRoot->GetAttachParent())
@@ -2566,7 +2566,7 @@ static void ReplaceActorHelper(AActor* OldActor, UClass* OldClass, UObject*& New
 			}
 		}
 	}
-	// END HAZE FIX
+// END HAZE FIX
 
 	// reset properties/streams
 	NewActor->ResetPropertiesForConstruction();
@@ -2711,8 +2711,8 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(const TMap<UCla
 		TMap<UObject*, UObject*> ReplacedObjects;
 	} ObjectRemappingHelper;
 
-	FDelegateHandle OnObjectsReplacedHandle = FDelegateHandle();
 // AS FIX(LV): Allow class references to be replaced too
+	FDelegateHandle OnObjectsReplacedHandle = FDelegateHandle();
 	if (Params.bReplaceClassReferences)
 		OnObjectsReplacedHandle = FCoreUObjectDelegates::OnObjectsReplaced.AddRaw(&ObjectRemappingHelper, &FObjectRemappingHelper::OnObjectsReplaced_AllowClasses);
 	else
@@ -3029,6 +3029,10 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(const TMap<UCla
 		}
 	}
 
+// AS FIX(LV): Don't unbind the replace handler until we're done finalizing actors, otherwise we won't detect component replacements correctly
+	//FCoreUObjectDelegates::OnObjectsReplaced.Remove(OnObjectsReplacedHandle);
+// END AS FIX
+
 	// Now replace any pointers to the old archetypes/instances with pointers to the new one
 	TArray<UObject*> SourceObjects;
 	OldToNewInstanceMap.GenerateKeyArray(SourceObjects);
@@ -3262,8 +3266,10 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(const TMap<UCla
 		// Skipping CDOs as CSs are not allowed for them.
 		if (!ActorInstance->HasAnyFlags(RF_ClassDefaultObject) && ActorInstance->GetLevel())
 		{
-			if(ActorInstance->GetWorld()) // HAZEFIX, The sequencer can have objects that is not in world... / Tyko
+// HAZE FIX: The sequencer can have objects that is not in world... / Tyko
+			if (ActorInstance->GetWorld())
 				ActorInstance->RerunConstructionScripts();
+// END HAZE FIX
 		}
 	}
 

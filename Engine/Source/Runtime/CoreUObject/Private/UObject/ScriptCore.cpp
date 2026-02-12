@@ -3,6 +3,7 @@
 /*=============================================================================
 	ScriptCore.cpp: Kismet VM execution and support code.
 =============================================================================*/
+
 #include "CoreMinimal.h"
 #include "Misc/AssertionMacros.h"
 #include "Misc/CoreMisc.h"
@@ -25,7 +26,6 @@
 #include "Templates/Casts.h"
 #include "Serialization/NullArchive.h"
 #include "UObject/SoftObjectPtr.h"
-#include "UObject/StructOnScope.h"
 #include "UObject/PropertyPortFlags.h"
 #include "UObject/UnrealType.h"
 #include "UObject/Stack.h"
@@ -43,6 +43,7 @@
 
 // AS FIX(LV): Runtime generated classes (angelscript)
 #include "UObject/CoreNet.h"
+#include "UObject/StructOnScope.h"
 // END AS FIX
 
 DEFINE_LOG_CATEGORY(LogScriptFrame);
@@ -1125,7 +1126,7 @@ void UObject::CallFunction( FFrame& Stack, RESULT_DECL, UFunction* Function )
 
 			SavedCode = Stack.Code; // Since this is native, we need to rollback the stack if we are calling both remotely and locally
 
-			FMemory::Memzero(Buffer, Function->ParmsSize);
+			FMemory::Memzero( Buffer, Function->ParmsSize );
 
 			// Form the RPC parameters.
 			for (TFieldIterator<FProperty> It(Function); It && (It->PropertyFlags & (CPF_Parm|CPF_ReturnParm))==CPF_Parm; ++It)
@@ -1147,7 +1148,7 @@ void UObject::CallFunction( FFrame& Stack, RESULT_DECL, UFunction* Function )
 					Stack.Step(Stack.Object, CurrentPropAddr);
 				}
 			}
-			checkSlow(*Stack.Code == EX_EndFunctionParms);
+			checkSlow(*Stack.Code==EX_EndFunctionParms);
 
 			CallRemoteFunction(Function, Buffer, Stack.OutParms, &Stack);
 		}
@@ -2072,8 +2073,8 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 
 	// HAZE FIX(LV): Runtime generated classes (angelscript)
 	if ((Function->FunctionFlags & (FUNC_Native | FUNC_RuntimeGenerated)) != 0)
-	{
 	// END HAZE FIX
+	{
 		int32 FunctionCallspace = GetFunctionCallspace(Function, NULL);
 		if (FunctionCallspace & FunctionCallspace::Remote)
 		{
@@ -2288,7 +2289,6 @@ void UObject::ProcessEvent( UFunction* Function, void* Parms )
 		// Call native function or UObject::ProcessInternal.
 		const bool bHasReturnParam = Function->ReturnValueOffset != MAX_uint16;
 		uint8* ReturnValueAddress = bHasReturnParam ? ((uint8*)Parms + Function->ReturnValueOffset) : nullptr;
-
 		Function->Invoke(this, NewStack, ReturnValueAddress);
 
 		if (!bUsePersistentFrame)

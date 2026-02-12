@@ -18259,7 +18259,6 @@ void UEngine::CopyPropertiesForUnrelatedObjects(UObject* OldObject, UObject* New
 			ReferenceReplacementMap.Add(OldArchetype, NewArchetype);
 		}
 	}
-
 	if (OldObject->GetClass() != NewObject->GetClass())
 	{
 		if (Params.bReplaceObjectClassReferences)

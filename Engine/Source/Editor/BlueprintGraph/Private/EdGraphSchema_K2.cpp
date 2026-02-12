@@ -3530,7 +3530,7 @@ bool UEdGraphSchema_K2::GetPropertyCategoryInfo(const FProperty* TestProperty, F
 		OutCategory = PC_Struct;
 // AS FIX(LV): Always use the latest version of the type
 		OutSubCategoryObject = StructProperty->Struct->GetNewestVersion();
-// END HAZE FIX
+// END AS FIX
 		// Match IsTypeCompatibleWithProperty and erase REINST_ structs here:
 		if(UUserDefinedStruct* UDS = Cast<UUserDefinedStruct>(StructProperty->Struct))
 		{

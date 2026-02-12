@@ -73,7 +73,7 @@ protected:
 			}
 		}
 
-		virtual void BLUEPRINTGRAPH_API CustomizePinData(UEdGraphPin* Pin, FName SourcePropertyName, int32 ArrayIndex, FProperty* Property) const override;
+		virtual void CustomizePinData(UEdGraphPin* Pin, FName SourcePropertyName, int32 ArrayIndex, FProperty* Property) const override;
 		// End of FOptionalPinsUpdater interfac
 	};
 

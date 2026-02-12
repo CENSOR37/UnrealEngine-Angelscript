@@ -1588,13 +1588,13 @@ UObject* UBlueprintGeneratedClass::FindArchetype(const UClass* ArchetypeClass, c
 				{
 					Archetype = static_cast<UObject*>(FindObjectWithOuter(Class, ArchetypeClass, ArchetypeName));
 				}
-//HAZE FIX (LV):
+// HAZE FIX (LV):
 				//Don't use objects with non-stable names as archetype objects
 				if (Archetype && Archetype->GetFName().GetNumber() != 0)
 				{
 					Archetype = nullptr;
 				}
-//END HAZE FIX
+// END HAZE FIX
 
 				// Walk up the class hierarchy until we either find a match or hit a native class.
 				Class = (Archetype ? nullptr : Cast<UBlueprintGeneratedClass>(Class->GetSuperClass()));
@@ -2539,6 +2539,7 @@ void UBlueprintGeneratedClass::AddReferencedObjectsInUbergraphFrame(UObject* InT
 					*InThis->GetPathName(),
 					*BPGC->GetPathName()
 				);*/
+				// END HAZE FIX
 #endif//VALIDATE_UBER_GRAPH_PERSISTENT_FRAME
 
 #if WITH_ADDITIONAL_CRASH_CONTEXTS
@@ -2689,6 +2690,7 @@ void UBlueprintGeneratedClass::Serialize(FArchive& Ar)
 	}
 #endif
 }
+
 void UBlueprintGeneratedClass::GetLifetimeBlueprintReplicationList(TArray<FLifetimeProperty>& OutLifetimeProps) const
 {
 	uint32 PropertiesLeft = NumReplicatedProperties;

@@ -8753,8 +8753,9 @@ TSharedRef<SWidget> FBlueprintEditorUtils::ConstructBlueprintParentClassPicker( 
 		{
 			// Don't allow conversion outside of the LevelScriptActor hierarchy
 			Filter->AllowedChildrenOfClasses.Add( ALevelScriptActor::StaticClass() );
-			// HAZE FIX(LV): Allow non-native parent classes
+// HAZE FIX(LV): Allow non-native parent classes
 			//Filter->bShowNativeOnly = true;
+// END HAZE FIX
 		}
 		else
 		{

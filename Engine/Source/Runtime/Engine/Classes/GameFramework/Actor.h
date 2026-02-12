@@ -2313,14 +2313,14 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Actor", meta=(Keywords = "delete destroy"))
 	ENGINE_API virtual float GetLifeSpan() const;
 
-	// AS FIX (LV): Add ScriptName qualifier
 	/**
 	 * Construction script, the place to spawn components and do other setup.
 	 * @note Name used in CreateBlueprint function
 	 */
+ // AS FIX (LV): Add ScriptName qualifier 
 	UFUNCTION(BlueprintImplementableEvent, meta=(BlueprintInternalUseOnly = "true", DisplayName = "Construction Script", ScriptName = "ConstructionScript"))
 	ENGINE_API void UserConstructionScript();
-	// END AS FIX
+// END AS FIX
 
 	/**
 	 * Destroy this actor. Returns true if the actor is destroyed or already marked for destruction, false if indestructible.

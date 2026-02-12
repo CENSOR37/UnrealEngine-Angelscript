@@ -188,6 +188,7 @@ struct FRuntimeFloatCurve;
 // HAZE FIX(LV): Ignore for angelscript binds
 UCLASS(meta=(BlueprintThreadSafe, ScriptName = "MathLibrary", NotInAngelscript), MinimalAPI)
 class UKismetMathLibrary : public UBlueprintFunctionLibrary
+// END HAZE FIX
 {
 	GENERATED_UCLASS_BODY()
 

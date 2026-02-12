@@ -1023,7 +1023,7 @@ void FBlueprintCompilationManagerImpl::FlushCompilationQueueImpl(bool bSuppressB
 			UBlueprint* BP = CompilerData.BP;
 			if(BP->bIsRegeneratingOnLoad)
 			{
-			FBlueprintEditorUtils::PurgeNullGraphs(BP);
+				FBlueprintEditorUtils::PurgeNullGraphs(BP);
 				BP->ConformNativeComponents();
 				if (FLinkerLoad* Linker = BP->GetLinker())
 				{
@@ -2868,7 +2868,8 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 		NewestReinstancer->ClassToReinstance->SetUpRuntimeReplicationData();
 	}
 
-		// run UpdateBytecodeReferences:
+	// run UpdateBytecodeReferences:
+// AS FIX(LV): UpdateBytecodeReferences recreates CDOs, so it needs to be done *after* PropagateValuesToCDO for any parent classes
 	TSet<UBlueprint*> DependentBPs;
 	TMap<FFieldVariant, FFieldVariant> FieldMappings;
 	{
@@ -2878,11 +2879,13 @@ void FBlueprintCompilationManagerImpl::ReinstanceBatch(TArray<FReinstancingJob>&
 			{
 				InOutOldToNewClassMap.Add(ReinstancingJob.OldToNew.Key, ReinstancingJob.OldToNew.Value);
 			}
+
+			// -- removed, code put below
 		}
-// AS FIX(LV): UpdateBytecodeReferences recreates CDOs, so it needs to be done *after* PropagateValuesToCDO for any parent classes
+
 		// -- removed, code put below
-// END AS FIX
 	}
+// END AS FIX
 	
 	// Now we can update templates and archetypes - note that we don't look for direct references to archetypes - doing
 	// so is very expensive and it will be much faster to directly update anything that cares to cache direct references

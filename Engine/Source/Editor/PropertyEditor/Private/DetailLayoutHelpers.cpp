@@ -141,6 +141,7 @@ namespace DetailLayoutHelpers
 					// HAZE FIX(LV): This check is invalid, specifically if you have
 					// multiple structs of the same type expanded into different categories
 					//checkSlow(!PropertyNodeMap.Contains(Property->GetFName()));
+					// END HAZE FIX
 
 					PropertyNodeMap.Add(Property->GetFName(), ChildNodePtr);
 				}

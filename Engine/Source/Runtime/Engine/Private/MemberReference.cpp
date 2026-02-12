@@ -83,7 +83,9 @@ void FMemberReference::SetGivenSelfScope(const FName InMemberName, const FGuid I
 	MemberScope.Empty();
 
 	// SelfScope should always be valid, but if it's not ensure and move on, the node will be treated as if it's not self scoped.
+// AS FIX(LV): Commented out by ba820741ebbca562aa4302a567af1962cceca7b4, not clear if this can be reverted ~7 years on.
 	//ensure(SelfScope);
+// END AS FIX
 	bSelfContext = SelfScope && ((SelfScope->IsChildOf(InMemberParentClass)) || (SelfScope->ClassGeneratedBy == InMemberParentClass->ClassGeneratedBy));
 	bWasDeprecated = false;
 

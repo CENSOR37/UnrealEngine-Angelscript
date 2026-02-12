@@ -124,6 +124,7 @@ void UObject::SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShoul
 				*GetFullName(),
 				*LexToString(GetFlags()),
 				LinkerLoad ? *LinkerLoad->GetDebugName() : TEXT("nullptr"));
+			// AS FIX END
 			FDebug::DumpStackTraceToLog(ELogVerbosity::Display);
 		}
 

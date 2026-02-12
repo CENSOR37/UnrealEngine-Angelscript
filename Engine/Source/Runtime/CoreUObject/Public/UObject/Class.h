@@ -3898,6 +3898,12 @@ public:
 	/** This is the blueprint that caused the generation of this class, or null if it is a native compiled-in class */
 	UPROPERTY(SkipSerialization)
 	TObjectPtr<UObject> ClassGeneratedBy;
+
+	/** Linked list of properties to be destroyed when this class is destroyed that couldn't be destroyed in PurgeClass **/
+	FField* PropertiesPendingDestruction;
+
+	/** Destroys properties that couldn't be destroyed in PurgeClass */
+	COREUOBJECT_API void DestroyPropertiesPendingDestruction();
 #endif
 
 // AS FIX(LV): Runtime generated classes (angelscript)
@@ -3907,14 +3913,6 @@ public:
 
 	const TMap<FName, TObjectPtr<UFunction>>& GetFunctionMap() { return FuncMap; }
 // END AS FIX
-
-#if WITH_EDITORONLY_DATA
-	/** Linked list of properties to be destroyed when this class is destroyed that couldn't be destroyed in PurgeClass **/
-	FField* PropertiesPendingDestruction;
-
-	/** Destroys properties that couldn't be destroyed in PurgeClass */
-	COREUOBJECT_API void DestroyPropertiesPendingDestruction();
-#endif
 
 #if WITH_EDITOR
 	/**

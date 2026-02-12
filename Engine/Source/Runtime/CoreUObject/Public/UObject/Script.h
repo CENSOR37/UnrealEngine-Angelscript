@@ -140,7 +140,7 @@ enum EFunctionFlags : uint32
 	// HAZE FIX(LV): Runtime generated classes (angelscript)
 	FUNC_RuntimeGenerated	= 0x00000010,
 	// END HAZE FIX
-	// FUNC_		= 0x00000020, // unused.
+	// FUNC_				= 0x00000020,	// unused.
 	FUNC_Net				= 0x00000040,   // Function is network-replicated.
 	FUNC_NetReliable		= 0x00000080,   // Function should be sent reliably on the network.
 	FUNC_NetRequest			= 0x00000100,	// Function is sent to a net service

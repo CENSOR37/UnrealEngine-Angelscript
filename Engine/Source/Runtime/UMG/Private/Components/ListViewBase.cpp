@@ -193,7 +193,7 @@ TSharedRef<SWidget> UListViewBase::RebuildWidget()
 		UBlueprint* EntryWidgetBP = Cast<UBlueprint>(EntryWidgetClass->ClassGeneratedBy);
 		// AS FIX(LV): Allow script classes here
 		if (EntryWidgetBP != nullptr && EntryWidgetBP->Status == BS_Error)
-		// END HAZE FIX
+		// END AS FIX
 		{
 			ErrorText = FText::Format(LOCTEXT("Error_CompilationError", "EntryWidget BP [{0}] has not compiled successfully"), FText::FromString(EntryWidgetBP->GetName()));
 		}
