@@ -217,4 +217,20 @@ public:
 
 		return OutActors;
 	}
+
+	/** 
+	 * Gets all actors that are overlapping this actor that have a specific class.
+	 */
+	UFUNCTION(ScriptCallable, Category="Components", Meta = (DeterminesOutputType = "ActorClass"))
+	static TArray<AActor*> GetOverlappingActorsOfClass(const AActor* Actor, TSubclassOf<AActor> ActorClass)
+	{
+		TArray<AActor*> Actors;
+		if (ActorClass.Get() == nullptr)
+			return Actors;
+		if (Actor == nullptr)
+			return Actors;
+		
+		Actor->GetOverlappingActors(Actors, ActorClass);
+		return Actors;
+	}
 };

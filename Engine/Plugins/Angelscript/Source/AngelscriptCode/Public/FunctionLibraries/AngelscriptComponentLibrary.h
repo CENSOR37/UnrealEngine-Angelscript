@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Components/SceneComponent.h"
+#include "Components/PrimitiveComponent.h"
 #include "AngelscriptManager.h"
 
 #if WITH_EDITOR
@@ -11,7 +12,7 @@
 
 #include "AngelscriptComponentLibrary.generated.h"
 
-UCLASS(Meta = (ScriptMixin = "USceneComponent"))
+UCLASS(Meta = (ScriptMixin = "USceneComponent UPrimitiveComponent"))
 class UAngelscriptComponentLibrary : public UObject
 {
 	GENERATED_BODY()
@@ -271,5 +272,21 @@ public:
 		}
 
 		return OutChildren;
+	}
+
+	/** 
+	 * Gets all actors that are overlapping this component that have a specific class.
+	 */
+	UFUNCTION(ScriptCallable, Category="Components", Meta = (DeterminesOutputType = "ActorClass"))
+	static TArray<AActor*> GetOverlappingActorsOfClass(const UPrimitiveComponent* Component, TSubclassOf<AActor> ActorClass)
+	{
+		TArray<AActor*> Actors;
+		if (ActorClass.Get() == nullptr)
+			return Actors;
+		if (Component == nullptr)
+			return Actors;
+		
+		Component->GetOverlappingActors(Actors, ActorClass);
+		return Actors;
 	}
 };
