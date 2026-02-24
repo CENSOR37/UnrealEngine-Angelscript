@@ -75,6 +75,8 @@ enum class EDebugMessageType : uint8
 
 	SetDataBreakpoints,
 	ClearDataBreakpoints,
+
+	StopPIE,
 };
 
 struct FDebugMessage

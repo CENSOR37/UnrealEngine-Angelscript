@@ -28,6 +28,7 @@
 
 #if WITH_EDITOR
 #include "SourceCodeNavigation.h"
+#include "Editor.h"
 
 const FName NAME_ScriptKeywords("ScriptKeywords");
 const TArray<FName> NAMES_InformedMeta = {
@@ -1047,6 +1048,20 @@ void FAngelscriptDebugServer::HandleMessage(EDebugMessageType MessageType, FArra
 		}
 
 		SendMessageToClient(Client, EDebugMessageType::BreakFilters, Filters);
+	}
+	else if (MessageType == EDebugMessageType::StopPIE)
+	{
+		bIsPaused = false;
+		bBreakNextScriptLine = false;
+
+		ConditionBreakFrame = -1;
+		ConditionBreakFunction = nullptr;
+
+#if WITH_EDITOR
+		GEditor->RequestEndPlayMap();
+#endif
+
+		FAngelscriptManager::Get().UpdateLineCallbackState();
 	}
 	else if (MessageType == EDebugMessageType::FindAssets)
 	{
