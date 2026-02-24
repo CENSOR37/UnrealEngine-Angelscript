@@ -3823,7 +3823,7 @@ void LogAngelscriptException(const ANSICHAR* ExceptionString)
 		UE_LOG(Angelscript, Error, TEXT("%s"),*Line);
 
 	// Print angelscript exceptions on screen
-	if (GEngine != nullptr)
+	if (GEngine != nullptr && IsInGameThread())
 	{
 		UKismetSystemLibrary::PrintString(
 			FAngelscriptManager::CurrentWorldContext,
