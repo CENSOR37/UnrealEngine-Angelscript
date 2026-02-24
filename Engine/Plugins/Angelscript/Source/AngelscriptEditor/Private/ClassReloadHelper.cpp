@@ -353,6 +353,33 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 			NewVolumeClasses.Add(NewClass);
 	}
 
+	// If we reparented an existing class to be a volume now, we also need to create a volume actor factory for it
+	for (auto ReloadElem : ReloadClasses)
+	{
+		UClass* OldClass = ReloadElem.Key;
+		const bool bOldClassIsVolume = OldClass->IsChildOf(AVolume::StaticClass());
+		UClass* NewClass = ReloadElem.Value;
+		const bool bNewClassIsVolume = NewClass->IsChildOf(AVolume::StaticClass());
+
+		if (bNewClassIsVolume && !bOldClassIsVolume)
+		{
+			// Create a volume actor factory for the new class
+			NewVolumeClasses.Add(NewClass);
+		}
+		else if (!bNewClassIsVolume && bOldClassIsVolume)
+		{
+			// Delete the volume actor factory for the class that is no longer a volume
+			for (int i = 0, Count = GEditor->ActorFactories.Num(); i < Count; ++i)
+			{
+				if (GEditor->ActorFactories[i]->NewActorClass == OldClass || GEditor->ActorFactories[i]->NewActorClass == NewClass)
+				{
+					GEditor->ActorFactories.RemoveAt(i);
+					--i; --Count;
+				}
+			}
+		}
+	}
+
 	if (NewVolumeClasses.Num() != 0)
 	{
 		TArray<UClass*> VolumeFactoryClasses;
