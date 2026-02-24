@@ -11,17 +11,6 @@
 #include "ComponentTypeRegistry.h"
 
 #include "ClassGenerator/AngelscriptClassGenerator.h"
-#include "ClassReloadHelper.generated.h"
-
-UCLASS()
-class UAngelscriptReferenceReplacementHelper : public UObject
-{
-	GENERATED_BODY()
-public:
-
-	static void AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector);
-	virtual void Serialize(FStructuredArchive::FRecord Record) override;
-};
 
 struct FClassReloadHelper
 {
@@ -186,4 +175,6 @@ struct FClassReloadHelper
 		}
 		return Result;
 	}
+
+	static void HandleObjectReinstancing(const TMap<UObject*, UObject*>& ReinstancedObjects);
 };

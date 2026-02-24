@@ -21,20 +21,11 @@
 static int32 GAngelscriptUseUnrealReload = 0;
 static FAutoConsoleVariableRef CVar_AngelscriptUseUnrealReload(TEXT("angelscript.UseUnrealReload"), GAngelscriptUseUnrealReload, TEXT(""));
 
-UAngelscriptReferenceReplacementHelper* ReplaceHelper = nullptr;
-
 void FClassReloadHelper::FReloadState::PerformReinstance()
 {
 	// We never go into the reinstance path in an initial compile, there's no point
 	if (!FAngelscriptManager::Get().bIsInitialCompileFinished)
 		return;
-
-	// Init our replace helper that ReparentHierarchies will try to replace stuff in later
-	if (ReplaceHelper == nullptr)
-	{
-		ReplaceHelper = NewObject<UAngelscriptReferenceReplacementHelper>(GetTransientPackage());
-		ReplaceHelper->AddToRoot();
-	}
 
 	if (GAngelscriptUseUnrealReload == 0)
 	{
@@ -193,7 +184,9 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 
 		// Call into unreal's standard reinstancing system to
 		// actually recreate objects using the old classes.
+		FDelegateHandle ReinstanceHandle = FCoreUObjectDelegates::OnObjectsReinstanced.AddStatic(&FClassReloadHelper::HandleObjectReinstancing);
 		FBlueprintCompilationManager::ReparentHierarchies(ReloadClasses);
+		FCoreUObjectDelegates::OnObjectsReinstanced.Remove(ReinstanceHandle);
 
 		GAngelscriptAdditionalReplacementObjects.Reset();
 
@@ -400,58 +393,27 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 	}
 }
 
-void UAngelscriptReferenceReplacementHelper::AddReferencedObjects(UObject* InThis, FReferenceCollector& Collector)
+void FClassReloadHelper::HandleObjectReinstancing(const TMap<UObject*, UObject*>& ReinstancedObjects)
 {
-	Super::AddReferencedObjects(InThis, Collector);
-	
-	if (InThis->HasAnyFlags(RF_ClassDefaultObject))
-		return;
-	if (GEditor == nullptr)
-		return;
-
-	UAssetEditorSubsystem* SubSystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
-	if (SubSystem == nullptr)
-		return;
-
-	TArray<TObjectPtr<UObject>> OpenAssetPtrs;
-
-	TArray<UObject*> OpenAssets = SubSystem->GetAllEditedAssets();
-	for (UObject* Obj : OpenAssets)
-		OpenAssetPtrs.Add(Obj);
-
-	Collector.AddReferencedObjects(OpenAssetPtrs);
-}
-
-void UAngelscriptReferenceReplacementHelper::Serialize(FStructuredArchive::FRecord Record)
-{
-	UObject::Serialize(Record);
-	if (HasAnyFlags(RF_ClassDefaultObject))
-		return;
-
-	FArchive& UnderlyingArchive = Record.GetUnderlyingArchive();
-
-	if (UnderlyingArchive.IsObjectReferenceCollector())
+	// Workaround to replace references to open assets in the asset editor subsystem.
+	// Without this the asset editor subsystem loses track of the asset<->editor association,
+	// which can cause duplicate editor windows for the same asset.
+	UAssetEditorSubsystem* AssetEditorSubsystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+	for (auto Elem : ReinstancedObjects)
 	{
-		// Workaround to replace references to open assets in the asset editor subsystem.
-		// If we don't do this, we will have stale object pointers, because it doesn't GC them.
-		UAssetEditorSubsystem* SubSystem = GEditor->GetEditorSubsystem<UAssetEditorSubsystem>();
+		if (Elem.Value == nullptr)
+			continue;
+		if (Elem.Value->IsTemplate())
+			continue;
 
-		TArray<UObject*> OpenAssets = SubSystem->GetAllEditedAssets();
-		for (UObject* OriginalAsset : OpenAssets)
+		if (AssetEditorSubsystem != nullptr && Elem.Value->IsA<UDataAsset>())
 		{
-			UObject* ReplacedAsset = OriginalAsset;
-			UnderlyingArchive << ReplacedAsset;
-
-			if (ReplacedAsset != OriginalAsset)
+			auto Editors = AssetEditorSubsystem->FindEditorsForAsset(Elem.Key);
+			for (auto* EditorInstance : Editors)
 			{
-				auto Editors = SubSystem->FindEditorsForAsset(OriginalAsset);
-				for (auto* EditorInstance : Editors)
-				{
-					SubSystem->NotifyAssetClosed(OriginalAsset, EditorInstance);
-					SubSystem->NotifyAssetOpened(ReplacedAsset, EditorInstance);
-				}
+				AssetEditorSubsystem->NotifyAssetClosed(Elem.Key, EditorInstance);
+				AssetEditorSubsystem->NotifyAssetOpened(Elem.Value, EditorInstance);
 			}
 		}
 	}
 }
-
