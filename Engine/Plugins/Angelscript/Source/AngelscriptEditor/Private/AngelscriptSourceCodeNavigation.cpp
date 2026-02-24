@@ -9,14 +9,14 @@ class FAngelscriptSourceCodeNavigation : public ISourceCodeNavigationHandler
 public:
 	virtual bool CanNavigateToClass(const UClass* InClass) override
 	{
-		auto ClassDesc = GetClassDesc(InClass);
+		auto ClassDesc = GetClassDesc(((UClass*)InClass)->GetMostUpToDateClass());
 		return ClassDesc.IsValid();
 	}
 
 	virtual bool NavigateToClass(const UClass* InClass) override
 	{
 		TSharedPtr<FAngelscriptModuleDesc> Module;
-		auto ClassDesc = GetClassDesc(InClass, &Module);
+		auto ClassDesc = GetClassDesc(((UClass*)InClass)->GetMostUpToDateClass(), &Module);
 		if (!ClassDesc.IsValid())
 			return false;
 
