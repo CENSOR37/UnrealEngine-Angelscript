@@ -15,6 +15,7 @@
 #include "Engine/Engine.h"
 #include "Engine/AssetManager.h"
 #include "UObject/Package.h"
+#include "UObject/ReachabilityAnalysis.h"
 #include "Kismet/KismetSystemLibrary.h"
 #include "Interfaces/IPluginManager.h"
 
@@ -256,6 +257,13 @@ void FAngelscriptManager::PreInitialize_GameThread()
 	{
 		DataTablePath.TryLoad();
 	}
+
+	// Incremental GC is not supported by UObject references in script,
+	// so don't allow the game to start if that has been turned on
+	checkf(!GetIncrementalReachabilityAnalysisEnabled(),
+		TEXT("The Unreal-Angelscript plugin does not support incremental reachability garbage collection.\n")
+		TEXT("Incremental reachability is controlled by the CVar gc.AllowIncrementalReachability")
+	);
 }
 
 TArray<FString> FAngelscriptManager::MakeAllScriptRoots(bool bOnlyProjectRoot)
