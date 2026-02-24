@@ -284,7 +284,12 @@ struct FAngelscriptFunctionSignature
 				const FString& MixinClasses = Function->GetOuterUClass()->GetMetaData(NAME_Signature_ScriptMixin);
 
 				FString FoundMixin;
-				if (MixinClasses.Len() != 0)
+
+				if (Function->HasMetaData(NAME_Signature_ScriptMethod))
+				{
+					FoundMixin = FirstParamType;
+				}
+				else if (MixinClasses.Len() != 0)
 				{
 					TArray<FString> MixinList;
 					MixinClasses.ParseIntoArray(MixinList, TEXT(" "));
@@ -297,10 +302,6 @@ struct FAngelscriptFunctionSignature
 						FoundMixin = Mixin;
 						break;
 					}
-				}
-				else if (Function->HasMetaData(NAME_Signature_ScriptMethod))
-				{
-					FoundMixin = FirstParamType;
 				}
 
 				if (!FoundMixin.IsEmpty())
