@@ -68,7 +68,7 @@ public:
 	void BP_PostAttributeBaseChange(const FGameplayAttribute& Attribute, float OldValue, float NewValue) const;
 
 	UFUNCTION(BlueprintPure, Category = "Attributes")
-	AActor* BP_GetOwningActor();
+	AActor* BP_GetOwningActor() const;
 	
 	UFUNCTION(BlueprintPure, Category = "Attributes")
 	class UAngelscriptAbilitySystemComponent* BP_GetOwningAbilitySystemComponent() const;
@@ -81,10 +81,10 @@ public:
 	bool TrySetAttributeBaseValue(FName AttributeName, float NewBaseValue);
 
 	UFUNCTION(BlueprintPure, Category = "Attributes")
-	bool TryGetAttributeCurrentValue(FName AttributeName, float& OutCurrentValue);
+	bool TryGetAttributeCurrentValue(FName AttributeName, float& OutCurrentValue) const;
 
 	UFUNCTION(BlueprintPure, Category = "Attributes")
-	bool TryGetAttributeBaseValue(FName AttributeName, float& OutBaseValue);
+	bool TryGetAttributeBaseValue(FName AttributeName, float& OutBaseValue) const;
 
 public:
 	// Get an attribute on an attribute set that you expects will exist and want to assert if it for whatever reason does not.

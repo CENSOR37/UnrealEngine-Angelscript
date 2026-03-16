@@ -75,7 +75,7 @@ void UAngelscriptAttributeSet::GetLifetimeReplicatedProps(TArray<FLifetimeProper
 		}
 
 		FStructProperty* StructProperty = CastField<FStructProperty>(Property);
-		if (StructProperty && StructProperty->Struct 
+		if (StructProperty && StructProperty->Struct
 			&& StructProperty->Struct->IsChildOf(FAngelscriptGameplayAttributeData::StaticStruct())
 			&& StructProperty->HasAnyPropertyFlags(EPropertyFlags::CPF_Net))
 		{
@@ -123,7 +123,7 @@ void UAngelscriptAttributeSet::OnRep_Attribute(FAngelscriptGameplayAttributeData
 	}
 }
 
-AActor* UAngelscriptAttributeSet::BP_GetOwningActor()
+AActor* UAngelscriptAttributeSet::BP_GetOwningActor() const
 {
 	return GetOwningActor();
 }
@@ -149,7 +149,7 @@ bool UAngelscriptAttributeSet::TrySetAttributeBaseValue(FName AttributeName, flo
 	return false;
 }
 
-bool UAngelscriptAttributeSet::TryGetAttributeCurrentValue(FName AttributeName, float& OutCurrentValue)
+bool UAngelscriptAttributeSet::TryGetAttributeCurrentValue(FName AttributeName, float& OutCurrentValue) const
 {
 	UAngelscriptAbilitySystemComponent* AbilitySystemComponent = BP_GetOwningAbilitySystemComponent();
 	if (AbilitySystemComponent)
@@ -160,7 +160,7 @@ bool UAngelscriptAttributeSet::TryGetAttributeCurrentValue(FName AttributeName, 
 	return false;
 }
 
-bool UAngelscriptAttributeSet::TryGetAttributeBaseValue(FName AttributeName, float& OutBaseValue)
+bool UAngelscriptAttributeSet::TryGetAttributeBaseValue(FName AttributeName, float& OutBaseValue) const
 {
 	UAngelscriptAbilitySystemComponent* AbilitySystemComponent = BP_GetOwningAbilitySystemComponent();
 	if (AbilitySystemComponent)

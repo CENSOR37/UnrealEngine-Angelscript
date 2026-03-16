@@ -69,9 +69,9 @@ class ANGELSCRIPTGAS_API UAngelscriptGameplayEffectUtils : public UBlueprintFunc
 
 public:
 	UFUNCTION(ScriptCallable, Category = "Angelscript|Gameplay Effect Helpers")
-	static FGameplayEffectAttributeCaptureDefinition CaptureGameplayAttribute(UStruct* AttributeSetType, FName AttributeName, EGameplayEffectAttributeCaptureSource InSource, bool bIsSnapshot)
+	static FGameplayEffectAttributeCaptureDefinition CaptureGameplayAttribute(TSubclassOf<UAttributeSet> AttributeSetType, FName AttributeName, EGameplayEffectAttributeCaptureSource InSource, bool bIsSnapshot)
 	{
-		if (ensureMsgf(AttributeSetType, TEXT("Struct from Angelscript should never be null!")))
+		if (ensureMsgf(AttributeSetType.Get(), TEXT("Struct from Angelscript should never be null!")))
 		{
 			FProperty* AttributeProperty = FindFProperty<FProperty>(AttributeSetType, AttributeName);
 			if (ensureAlwaysMsgf(AttributeProperty, TEXT("Cannot find property %s on struct %s"), *AttributeName.ToString(), *AttributeSetType->GetName()))
