@@ -513,11 +513,6 @@ bool AngelscriptLatentCommand::Update()
 	Context.CheckForAbsurdTimeJumps();
 	if (Context.TimedOut())
 	{
-		if (LatentCommand.AllowsRetries() && LatentCommand.RunAnotherTry())
-		{
-			Context.Reset();
-			return false;
-		}
 		if (LatentCommand.AllowsTimeout())
 		{
 			UE_LOG(Angelscript, Display, TEXT("Done checking for '%s'. (Timeout was allowed)"), *LatentCommand.Describe());
