@@ -57,6 +57,11 @@ public:
 		bStarted = true;
 	}
 
+	void Reset()
+	{
+		bStarted = false;
+	}
+
 	bool Started() const
 	{
 		return bStarted;
@@ -418,12 +423,19 @@ bool FExitTest::Update()
 		return true;
 	}
 
+	const UAngelscriptTestSettings* TestSettings = GetDefault<UAngelscriptTestSettings>();
+
 	// Destroy the terminator to force a test exit
 	if (IsValid(Terminator) && Terminator->Ready())
 	{
 		Terminator->Destroy();
 		Terminator->ConditionalBeginDestroy();
 		Terminator = nullptr;
+		
+		if (TestSettings->bExitTestWhenTerminatorIsReady)
+		{
+			return true;		
+		}
 	}
 
 	return false;
@@ -501,6 +513,11 @@ bool AngelscriptLatentCommand::Update()
 	Context.CheckForAbsurdTimeJumps();
 	if (Context.TimedOut())
 	{
+		if (LatentCommand.AllowsRetries() && LatentCommand.RunAnotherTry())
+		{
+			Context.Reset();
+			return false;
+		}
 		if (LatentCommand.AllowsTimeout())
 		{
 			UE_LOG(Angelscript, Display, TEXT("Done checking for '%s'. (Timeout was allowed)"), *LatentCommand.Describe());

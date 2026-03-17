@@ -49,6 +49,12 @@ public:
 	FString IntegrationTestMapRoot;
 
 	/**
+	 * If enabled, we return true in FExitTest::Update() once Terminator is ready.
+	 */
+	UPROPERTY(Config, EditDefaultsOnly, Category = IntegrationTests)
+	bool bExitTestWhenTerminatorIsReady = true;
+
+	/**
 	 * The original Angelscript integration code has a focus on testing multiplayer, using a
 	 * client-server model (ENetPlayMode::PIE_Client). This breaks a lot of singleplayer features
 	 * and causes errors that early-fail the test when testing singleplayer games (e.g. creating
