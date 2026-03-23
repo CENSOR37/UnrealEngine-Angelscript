@@ -553,6 +553,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	asITypeInfo* GetTypeInfo();
 	int GetTypeId();
 	void SetTypeUserData(void* UserData);
+	void DisallowAsMemberVariable();
+	void DisallowAsLocalVariable();
 
 	bool HasMethod(const FString& MethodName);
 	bool HasGetter(const FString& PropertyName, bool bEvenIfNotProperty);

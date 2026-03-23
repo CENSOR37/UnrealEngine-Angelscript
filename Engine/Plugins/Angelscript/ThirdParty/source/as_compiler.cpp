@@ -3368,6 +3368,15 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 			return;
 		}
 
+		if (type.GetTypeInfo() && (type.GetTypeInfo()->flags & asOBJ_DISALLOW_LOCAL_VALUE) && !type.IsReference())
+		{
+			asCString str;
+			str.Format("Values of type %s cannot be local variables", type.Format(outFunc->nameSpace).AddressOf());
+			Error(str, decl);
+
+			return;
+		}
+
 		// A shared object may not declare variables of non-shared types
 		if( outFunc->IsShared() )
 		{

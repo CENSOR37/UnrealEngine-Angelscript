@@ -547,6 +547,20 @@ bool FAngelscriptBinds::HasMethod(const FString& MethodName)
 	return Type->GetMethodByName(TCHAR_TO_ANSI(*MethodName)) != nullptr;
 }
 
+void FAngelscriptBinds::DisallowAsMemberVariable()
+{
+	asCObjectType* objType = (asCObjectType*)GetTypeInfo();
+	if (objType != nullptr)
+		objType->flags |= asOBJ_DISALLOW_MEMBER;
+}
+
+void FAngelscriptBinds::DisallowAsLocalVariable()
+{
+	asCObjectType* objType = (asCObjectType*)GetTypeInfo();
+	if (objType != nullptr)
+		objType->flags |= asOBJ_DISALLOW_LOCAL_VALUE;
+}
+
 bool FAngelscriptBinds::HasGetter(const FString& PropertyName, bool bEvenIfNotProperty)
 {
 	// Force directly binding the property if bAllowImplicitPropertyAccessors = false

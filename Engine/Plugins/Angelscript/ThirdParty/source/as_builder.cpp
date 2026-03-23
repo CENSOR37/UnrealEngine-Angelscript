@@ -3401,12 +3401,14 @@ void asCBuilder::CompileClass(sClassDeclaration* decl)
 			//CheckNameConflictMember(ot, name.AddressOf(), nd, file, true);
 			auto* Property = AddPropertyToClass(decl, name, dt, isPrivate, isProtected, file, nd);
 			if (Property != nullptr)
+			{
 				Property->accessSpecifier = accessSpecifier;
 
 #if WITH_EDITOR
-			if (IsNodeInEditorOnlyCode(file, nd))
-				Property->isEditorOnly = true;
+				if (IsNodeInEditorOnlyCode(file, nd))
+					Property->isEditorOnly = true;
 #endif
+			}
 
 			if (auto* TypeInfo = dt.GetTypeInfo())
 			{
@@ -4084,6 +4086,14 @@ asCObjectProperty *asCBuilder::AddPropertyToClass(sClassDeclaration *decl, const
 					str.Format(TXT_DATA_TYPE_CANT_BE_s, dt.Format(decl->typeInfo->nameSpace).AddressOf());
 				WriteError(str, file, node);
 			}
+			return 0;
+		}
+
+		if (dt.GetTypeInfo() && (dt.GetTypeInfo()->flags & asOBJ_DISALLOW_MEMBER))
+		{
+			asCString str;
+			str.Format("Values of type %s cannot be member variables", dt.Format(decl->typeInfo->nameSpace).AddressOf());
+			WriteError(str, file, node);
 			return 0;
 		}
 

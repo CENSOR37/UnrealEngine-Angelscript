@@ -82,6 +82,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UUserWidget((int32)FAngelscrip
 
 	// Paint helpers for implementing custom widgets in script
 	auto FPaintContext_ = FAngelscriptBinds::ExistingClass("FPaintContext");
+	FPaintContext_.DisallowAsMemberVariable();
+	FPaintContext_.DisallowAsLocalVariable();
+
 	FPaintContext_.Method("const FGeometry& GetAllottedGeometry() const", [](FPaintContext& PaintContext) -> const FGeometry&
 	{
 		return PaintContext.AllottedGeometry;

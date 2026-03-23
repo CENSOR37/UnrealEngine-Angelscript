@@ -183,11 +183,13 @@ enum asEObjTypeFlags
 	asOBJ_SCOPED                     = (1<<5),
 	asOBJ_TEMPLATE                   = (1<<6),
 	asOBJ_ASHANDLE                   = (1<<7),
-	asOBJ_APP_CLASS                  = (1<<8),
-	asOBJ_APP_CLASS_CONSTRUCTOR      = (1<<9),
-	asOBJ_APP_CLASS_DESTRUCTOR       = (1<<10),
-	asOBJ_APP_CLASS_ASSIGNMENT       = (1<<11),
-	asOBJ_APP_CLASS_COPY_CONSTRUCTOR = (1<<12),
+
+	// Below asOBJ_APP_ flags are no longer used, since we do not support native calling convention anymore
+	asOBJ_APP_CLASS                  = 0,
+	asOBJ_APP_CLASS_CONSTRUCTOR      = 0,
+	asOBJ_APP_CLASS_DESTRUCTOR       = 0,
+	asOBJ_APP_CLASS_ASSIGNMENT       = 0,
+	asOBJ_APP_CLASS_COPY_CONSTRUCTOR = 0,
 	asOBJ_APP_CLASS_C                = (asOBJ_APP_CLASS + asOBJ_APP_CLASS_CONSTRUCTOR),
 	asOBJ_APP_CLASS_CD               = (asOBJ_APP_CLASS + asOBJ_APP_CLASS_CONSTRUCTOR + asOBJ_APP_CLASS_DESTRUCTOR),
 	asOBJ_APP_CLASS_CA               = (asOBJ_APP_CLASS + asOBJ_APP_CLASS_CONSTRUCTOR + asOBJ_APP_CLASS_ASSIGNMENT),
@@ -203,9 +205,10 @@ enum asEObjTypeFlags
 	asOBJ_APP_CLASS_A                = (asOBJ_APP_CLASS + asOBJ_APP_CLASS_ASSIGNMENT),
 	asOBJ_APP_CLASS_AK               = (asOBJ_APP_CLASS + asOBJ_APP_CLASS_ASSIGNMENT + asOBJ_APP_CLASS_COPY_CONSTRUCTOR),
 	asOBJ_APP_CLASS_K                = (asOBJ_APP_CLASS + asOBJ_APP_CLASS_COPY_CONSTRUCTOR),
-	asOBJ_APP_PRIMITIVE              = (1<<13),
-	asOBJ_APP_FLOAT                  = (1<<14),
-	asOBJ_APP_ARRAY                  = (1<<15),
+	asOBJ_APP_PRIMITIVE              = 0,
+	asOBJ_APP_FLOAT                  = 0,
+	asOBJ_APP_ARRAY                  = 0,
+
 	asOBJ_TEMPLATE_SUBTYPE_COVARIANT  = (1<<16),
 	asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE = (1<<17),
 	asOBJ_TEMPLATE_INHERIT_SPECIALIZATIONS = (1<<2),
@@ -213,7 +216,7 @@ enum asEObjTypeFlags
 	asOBJ_DISALLOW_INSTANTIATION     = (1<<19),
 	asOBJ_IMPLICIT_HANDLE            = (1<<20),
 	asOBJ_BASICMATHTYPE              = (1<<21),
-	asOBJ_MASK_VALID_FLAGS           = 0x3FFFFF,
+
 	// Internal flags
 	asOBJ_SCRIPT_OBJECT              = (1<<22),
 	asOBJ_SHARED                     = (1<<23),
@@ -224,7 +227,11 @@ enum asEObjTypeFlags
 	asOBJ_TEMPLATE_SUBTYPE           = (1<<28),
 	asOBJ_TYPEDEF                    = (1<<29),
 	asOBJ_ABSTRACT                   = (1<<30),
-	asOBJ_EDITOR_ONLY                = (1<<31)
+	asOBJ_EDITOR_ONLY                = (1<<31),
+	asOBJ_DISALLOW_MEMBER            = (1<<8),
+	asOBJ_DISALLOW_LOCAL_VALUE       = (1<<9),
+
+	asOBJ_MASK_VALID_FLAGS           = 0xFFFFFF
 };
 
 // Behaviours
