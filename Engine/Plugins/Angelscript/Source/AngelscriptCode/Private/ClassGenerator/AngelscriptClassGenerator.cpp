@@ -160,6 +160,10 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 	if (ModuleData.OldModule.IsValid() && ModuleData.OldModule->bModuleSwapInError && ClassData.ReloadReq < EReloadRequirement::FullReloadRequired)
 		ClassData.ReloadReq = EReloadRequirement::FullReloadRequired;
 
+	// Classes that suggested a full reload before should continue to suggest them now
+	if (ClassData.OldClass.IsValid() && ClassData.OldClass->bPendingFullReload && ClassData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+		ClassData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+
 	// Resolve the compiled script type for the class
 	auto* ScriptType = ClassData.NewClass->ScriptType;
 
@@ -1650,6 +1654,13 @@ void FAngelscriptClassGenerator::AnalyzeEnums(FModuleData& ModuleData)
 			ModuleData.ReloadReq = EReloadRequirement::Error;
 		}
 		UsedUnrealNames.Add(UnrealName);
+
+		// Enums that suggested a full reload before should continue to suggest them now
+		if (EnumData.OldEnum.IsValid() && EnumData.OldEnum->bPendingFullReload && ModuleData.ReloadReq < EReloadRequirement::FullReloadSuggested)
+		{
+			ModuleData.ReloadReq = EReloadRequirement::FullReloadSuggested;
+			EnumData.bNeedReload = true;
+		}
 
 		// Check if we've changed the enum
 		if (EnumData.OldEnum.IsValid())
@@ -3747,6 +3758,7 @@ void FAngelscriptClassGenerator::LinkSoftReloadClasses(FModuleData& Module, FEnu
 		return;
 	Enum.NewEnum->Enum = Enum.OldEnum->Enum;
 	Enum.NewEnum->ScriptType->SetUserData(Enum.NewEnum->Enum);
+	Enum.NewEnum->bPendingFullReload = Enum.bNeedReload;
 }
 
 void FAngelscriptClassGenerator::DoFullReload(FModuleData& Module, FDelegateData& DelegateData)
@@ -3967,6 +3979,10 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 
 	auto ClassDesc = ClassData.NewClass;
 	auto ModuleDesc = ModuleData.NewModule;
+
+	// If we suggested a full reload but can't do one right now, mark that on the class for future use
+	if (ClassData.ReloadReq >= EReloadRequirement::FullReloadSuggested)
+		ClassDesc->bPendingFullReload = true;
 
 	UASClass* Class = (UASClass*)ClassData.OldClass->Class;
 	UObject* CDONoDefaults = ClassData.CDONoDefaults;

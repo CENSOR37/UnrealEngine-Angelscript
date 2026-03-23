@@ -936,6 +936,9 @@ struct FAngelscriptClassDesc
 	/* Whether this class represents a struct or not. */
 	bool bIsStruct = false;
 
+	/* Whether to trigger a full reload on this type the next time we can do so. */
+	bool bPendingFullReload = false;
+
 	/* Name of the config file to use. */
 	FString ConfigName;
 
@@ -1049,6 +1052,9 @@ struct FAngelscriptEnumDesc
 
 	/* Metadata for the enum. */
 	TMap<TPair<FName, int32>, FString> Meta;
+
+	/* Whether to trigger a full reload on this type the next time we can do so. */
+	bool bPendingFullReload = false;
 };
 
 /**
