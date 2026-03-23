@@ -41,6 +41,11 @@
 #include "Editor.h"
 #include "SourceCodeNavigation.h"
 
+#if PLATFORM_WINDOWS
+#include "Internationalization/Regex.h"
+#include "Windows/AllowWindowsPlatformTypes.h"
+#endif
+
 IMPLEMENT_MODULE(FAngelscriptEditorModule, AngelscriptEditor);
 
 extern void RegisterAngelscriptSourceNavigation();
@@ -602,6 +607,61 @@ void FAngelscriptEditorModule::ShowCreateBlueprintPopup(UASClass* Class)
 	}
 }
 
+void FAngelscriptEditorModule::OpenVsCode(FString Parameters)
+{
+	FString Params = Parameters;
+
+	const FString VSCodeWorkspacePath = FAngelscriptManager::ConfigSettings->VSCodeWorkspacePath;
+	if (!VSCodeWorkspacePath.IsEmpty())
+	{
+		Params = FString::Printf(TEXT("\"%s\" %s"), *(FPaths::ProjectDir() / VSCodeWorkspacePath), *Params);
+	}
+	else if (FAngelscriptManager::ConfigSettings->bOpenFolderOnVSCodeSourceLinks)
+	{
+		const FString ScriptPath = FAngelscriptManager::Get().GetScriptRootDirectory();
+		Params = FString::Printf(TEXT("\"%s\" %s"), *ScriptPath, *Params);
+	}
+
+#if PLATFORM_WINDOWS
+	static bool bSearchedForVsCode = false;
+	static FString VsCodeLocation;
+
+	if (!bSearchedForVsCode)
+	{
+		bSearchedForVsCode = true;
+
+		FString IDEPath;
+		if (!FWindowsPlatformMisc::QueryRegKey(HKEY_CURRENT_USER, TEXT("SOFTWARE\\Classes\\Applications\\Code.exe\\shell\\open\\command\\"), TEXT(""), IDEPath))
+			FWindowsPlatformMisc::QueryRegKey(HKEY_LOCAL_MACHINE, TEXT("SOFTWARE\\Classes\\Applications\\Code.exe\\shell\\open\\command\\"), TEXT(""), IDEPath);
+
+		FString PatternString(TEXT("\"(.*)\" \".*\""));
+		FRegexPattern Pattern(PatternString);
+		FRegexMatcher Matcher(Pattern, IDEPath);
+		if (Matcher.FindNext())
+		{
+			FString URL = Matcher.GetCaptureGroup(1);
+			if (FPaths::FileExists(URL))
+			{
+				VsCodeLocation = URL;
+			}
+		}
+	}
+
+	if (!VsCodeLocation.IsEmpty())
+	{
+		uint32 ProcessID;
+		FPlatformProcess::CreateProc(*VsCodeLocation, *Params, true, false, false, &ProcessID, 0, nullptr, nullptr, nullptr);
+	}
+#elif PLATFORM_MAC
+	FString Cmd = FString::Printf(TEXT("open -a \"Visual Studio Code\" %s"), *Params);
+	auto CmdStringCast = StringCast<ANSICHAR>(*Cmd);
+	const char* CmdCharArray = CmdStringCast.Get();
+	system(CmdCharArray);
+#else
+	FPlatformMisc::OsExecute(nullptr, TEXT("code"), *Params);
+#endif
+}
+
 void FAngelscriptEditorModule::ShowAssetListPopup(const TArray<FString>& AssetPaths, UASClass* BaseClass)
 {
 	// Ignore open blueprint messages until everything is initialized
@@ -772,14 +832,8 @@ void FAngelscriptEditorModule::RegisterToolsMenuEntries()
 		{
 			ParamPath = FPaths::ProjectDir() / VSCodeWorkspacePath;
 		}
-#if PLATFORM_MAC
-		FString Cmd = FString::Printf(TEXT("open -a \"Visual Studio Code\" \"%s\""), *ParamPath);
-		auto CmdStringCast = StringCast<ANSICHAR>(*Cmd);
-		const char* CmdCharArray = CmdStringCast.Get();
-		system(CmdCharArray);
-#else
-		FPlatformMisc::OsExecute(nullptr, TEXT("code"), *FString::Printf(TEXT("\"%s\""), *ParamPath));
-#endif
+
+		FAngelscriptEditorModule::OpenVsCode(FString::Printf(TEXT("\"%s\""), *ParamPath));
 	}));
 	
 	Section.AddMenuEntry("ASOpenCode",

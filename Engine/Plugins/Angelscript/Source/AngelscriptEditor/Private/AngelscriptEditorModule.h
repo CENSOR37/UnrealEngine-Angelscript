@@ -11,6 +11,7 @@ public:
 
 	static void ShowAssetListPopup(const TArray<FString>& AssetPaths, class UASClass* BaseClass);
 	static void ShowCreateBlueprintPopup(class UASClass* Class);
+	static void OpenVsCode(FString Parameters);
 
 private:
 	void ReloadTags();
