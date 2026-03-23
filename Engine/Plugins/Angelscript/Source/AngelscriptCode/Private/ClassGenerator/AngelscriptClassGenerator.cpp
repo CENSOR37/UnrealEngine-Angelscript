@@ -17,6 +17,8 @@
 #include "Components/SceneComponent.h"
 #include "Subsystems/SubsystemCollection.h"
 #include "Subsystems/WorldSubsystem.h"
+#include "Animation/AnimBlueprintGeneratedClass.h"
+#include "Animation/AnimSubsystem_PropertyAccess.h"
 
 #include "Engine/Engine.h"
 #include "Engine/BlueprintGeneratedClass.h"
@@ -4160,6 +4162,21 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 
 			// Poke the reference token stream so we update our property offsets
 			CheckClass->AssembleReferenceTokenStream(true);
+
+#if WITH_EDITOR
+			// If this is an Animation Blueprint, we need to re-link its PropertyAccesses.
+			// Properties might have changed offsets when we Link()ed them above, and PropertyAccess
+			// stores offsets to properties for use in ABP evaluation, so we need them to be updated.
+			if (UAnimBlueprintGeneratedClass* ABPGC = Cast<UAnimBlueprintGeneratedClass>(CheckClass))
+			{
+				if (const FAnimSubsystem_PropertyAccess* PropertyAccess = IAnimClassInterface::GetFromClass(CheckClass)->FindSubsystem<FAnimSubsystem_PropertyAccess>())
+				{
+					FAnimSubsystemContext SubsystemContext(*PropertyAccess, FAnimSubsystem_PropertyAccess::StaticStruct());
+					FAnimSubsystemLinkContext LinkContext(SubsystemContext, *ABPGC);
+					((FAnimSubsystem_PropertyAccess*)PropertyAccess)->OnLink(LinkContext);
+				}
+			}
+#endif
 		}
 	}, true);
 
