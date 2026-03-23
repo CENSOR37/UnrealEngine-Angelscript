@@ -6,6 +6,7 @@
 #include "AngelscriptManager.h"
 #include "AngelscriptBinds/Bind_FGameplayTag.h"
 #include "ClassGenerator/ASClass.h"
+#include "AngelscriptCreateBlueprintOverride.h"
 #include "EditorMenuExtensions/ScriptEditorMenuExtension.h"
 #include "Kismet2/KismetEditorUtilities.h"
 #include "KismetCompilerModule.h"
@@ -436,6 +437,32 @@ void FAngelscriptEditorModule::StartupModule()
 
 void FAngelscriptEditorModule::ShowCreateBlueprintPopup(UASClass* Class)
 {
+	// Check if we have any overrides
+	for (TObjectIterator<UASClass> ScriptClassIterator; ScriptClassIterator; ++ScriptClassIterator)
+	{
+		UASClass* ScriptClass = *ScriptClassIterator;
+		if (!ScriptClass->IsChildOf(UAngelscriptCreateBlueprintOverride::StaticClass()))
+			continue;
+
+		UAngelscriptCreateBlueprintOverride* OverrideCDO = Cast<UAngelscriptCreateBlueprintOverride>(ScriptClass->GetDefaultObject());
+		if (OverrideCDO != nullptr && OverrideCDO->AppliesToClass(Class))
+		{
+			if (OverrideCDO->PreCreateBlueprint(Class))
+				return;
+		}
+	}
+
+	// Only allow creating a blueprint of blueprintable types
+	if (!FKismetEditorUtilities::CanCreateBlueprintOfClass(Class))
+	{
+		FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(
+			FString::Format(
+				TEXT("Error: Not allowed to create blueprint for class {0}"),
+				{ Class->GetName(), }
+		)));
+		return;
+	}
+
 	const bool bIsDataAsset = Class->IsChildOf<UDataAsset>();
 
 	FAssetRegistryModule& AssetRegistryModule = FModuleManager::Get().LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry"));
@@ -558,6 +585,20 @@ void FAngelscriptEditorModule::ShowCreateBlueprintPopup(UASClass* Class)
 
 		// Open the blueprint editor for the new asset
 		GEditor->GetEditorSubsystem<UAssetEditorSubsystem>()->OpenEditorForAsset(Asset);
+
+		// Check if we have any overrides
+		for (TObjectIterator<UASClass> ScriptClassIterator; ScriptClassIterator; ++ScriptClassIterator)
+		{
+			UASClass* ScriptClass = *ScriptClassIterator;
+			if (!ScriptClass->IsChildOf(UAngelscriptCreateBlueprintOverride::StaticClass()))
+				continue;
+
+			UAngelscriptCreateBlueprintOverride* OverrideCDO = Cast<UAngelscriptCreateBlueprintOverride>(ScriptClass->GetDefaultObject());
+			if (OverrideCDO != nullptr && OverrideCDO->AppliesToClass(Class))
+			{
+				OverrideCDO->PostCreateBlueprint(Class, Asset);
+			}
+		}
 	}
 }
 
