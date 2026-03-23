@@ -49,6 +49,7 @@ struct FJITFile
 	TSet<FString> SharedHeaderDependencies;
 	TMap<void*, FString> ExternalDeclarations;
 	TSet<asCScriptFunction*> ExternFunctions;
+	FString StaticInitializationCode;
 };
 
 struct FStaticJITContext

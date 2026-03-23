@@ -77,7 +77,7 @@ struct ANGELSCRIPTCODE_API FStaticJITCompiledInfo
 
 struct ANGELSCRIPTCODE_API FStaticJITFunction
 {
-	FStaticJITFunction(uint32 FunctionId,
+	FORCENOINLINE static void Register(uint32 FunctionId,
 		asJITFunction VMEntry,
 		asJITFunction_ParmsEntry ParmsEntry,
 		asJITFunction_Raw RawFunction
@@ -98,9 +98,10 @@ struct ANGELSCRIPTCODE_API FStaticJITFunction
 
 struct FJitRef_Function
 {
-	void* Pointer;
-	FJitRef_Function(uint64 FunctionRef);
+	uint64 Pointer;
+	FORCEINLINE constexpr FJitRef_Function(uint64 FunctionRef) { Pointer = FunctionRef; }
 	FORCEINLINE asCScriptFunction* Get() const { return (asCScriptFunction*)Pointer;  }
+	FORCENOINLINE static void Register(FJitRef_Function* Function);
 };
 
 struct FJitRef_SystemFunctionPointer
@@ -110,34 +111,38 @@ struct FJitRef_SystemFunctionPointer
 		asFUNCTION_t Func;
 		asMETHOD_t Method;
 		void* Pointer;
+		uint64 FunctionRef;
 	};
 
-	FJitRef_SystemFunctionPointer(uint64 FunctionRef);
+	FORCEINLINE constexpr FJitRef_SystemFunctionPointer(uint64 InFunctionRef) { FunctionRef = InFunctionRef; }
 	FORCEINLINE asFUNCTION_t GetFunction() const { return Func;  }
 	FORCEINLINE asMETHOD_t GetMethod() const { return Method;  }
+	FORCENOINLINE static void Register(FJitRef_SystemFunctionPointer* Ref);
 };
 
 struct FJitRef_Type
 {
-	void* Pointer;
-	FJitRef_Type(uint64 TypeRef);
+	uint64 Pointer;
+	FORCEINLINE constexpr FJitRef_Type(uint64 TypeRef) { Pointer = TypeRef; }
 	FORCEINLINE asCTypeInfo* Get() const { return (asCTypeInfo*)Pointer;  }
 	FORCEINLINE asCObjectType* GetObjectType() const { return (asCObjectType*)Pointer;  }
+	FORCENOINLINE static void Register(FJitRef_Type* Ref);
 };
 
 struct FJitRef_GlobalVar
 {
-	void* Pointer;
-	FJitRef_GlobalVar(uint64 GlobalRef);
-	FORCEINLINE void* Get() const { return Pointer;  }
+	uint64 Pointer;
+	FORCEINLINE constexpr FJitRef_GlobalVar(uint64 GlobalRef) { Pointer = GlobalRef; }
+	FORCEINLINE void* Get() const { return (void*)Pointer;  }
+	FORCENOINLINE static void Register(FJitRef_GlobalVar* Ref);
 };
 
 struct FJitRef_PropertyOffset
 {
 	uint32 Offset;
 
-	FJitRef_PropertyOffset(uint64 PropertyRef);
 	FORCEINLINE uint32 Get() const { return Offset;  }
+	FORCENOINLINE static void Register(FJitRef_PropertyOffset* Ref, uint64 PropertyRef);
 };
 
 struct FJitVerifyPropertyOffset
@@ -156,6 +161,17 @@ struct FJitVerifyTypeSize
 #else
 	FJitVerifyTypeSize(uint64 TypeRef, SIZE_T ComputedSize, SIZE_T ComputedAlignment) {}
 #endif
+};
+
+struct FStaticJITRegistration
+{
+	FStaticJITRegistration() {}
+
+	template<typename TLambda>
+	FORCEINLINE FStaticJITRegistration(TLambda Lambda)
+	{
+		Lambda();
+	}
 };
 
 struct FUnknownValueType

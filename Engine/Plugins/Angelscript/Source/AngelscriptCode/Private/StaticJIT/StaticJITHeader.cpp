@@ -29,7 +29,7 @@ const FStaticJITCompiledInfo* FStaticJITCompiledInfo::Get()
 	return GetActiveCompiledInfo();
 }
 
-FStaticJITFunction::FStaticJITFunction(uint32 FunctionId, asJITFunction InVMEntry, asJITFunction_ParmsEntry InParmsEntry, asJITFunction_Raw InRawFunction)
+void FStaticJITFunction::Register(uint32 FunctionId, asJITFunction InVMEntry, asJITFunction_ParmsEntry InParmsEntry, asJITFunction_Raw InRawFunction)
 {
 	FJITDatabase::FJITFunctions Funcs;
 	Funcs.VMEntry = InVMEntry;
@@ -40,44 +40,36 @@ FStaticJITFunction::FStaticJITFunction(uint32 FunctionId, asJITFunction InVMEntr
 	JITDatabase.Functions.Add(FunctionId, Funcs);
 }
 
-FJitRef_Function::FJitRef_Function(uint64 FunctionRef)
+void FJitRef_Function::Register(FJitRef_Function* FunctionRef)
 {
-	Pointer = (void*)FunctionRef;
-
 	auto& JITDatabase = FJITDatabase::Get();
-	JITDatabase.FunctionLookups.Add(&Pointer);
+	JITDatabase.FunctionLookups.Add((void**)&FunctionRef->Pointer);
 }
 
-FJitRef_SystemFunctionPointer::FJitRef_SystemFunctionPointer(uint64 FunctionRef)
+void FJitRef_SystemFunctionPointer::Register(FJitRef_SystemFunctionPointer* Ref)
 {
-	Pointer = (void*)FunctionRef;
-
 	auto& JITDatabase = FJITDatabase::Get();
-	JITDatabase.SystemFunctionPointerLookups.Add(this);
+	JITDatabase.SystemFunctionPointerLookups.Add(Ref);
 }
 
-FJitRef_Type::FJitRef_Type(uint64 TypeRef)
+void FJitRef_Type::Register(FJitRef_Type* Ref)
 {
-	Pointer = (void*)TypeRef;
-
 	auto& JITDatabase = FJITDatabase::Get();
-	JITDatabase.TypeInfoLookups.Add(&Pointer);
+	JITDatabase.TypeInfoLookups.Add((void**)&Ref->Pointer);
 }
 
-FJitRef_GlobalVar::FJitRef_GlobalVar(uint64 GlobalRef)
+void FJitRef_GlobalVar::Register(FJitRef_GlobalVar* Ref)
 {
-	Pointer = (void*)GlobalRef;
-
 	auto& JITDatabase = FJITDatabase::Get();
-	JITDatabase.GlobalVarLookups.Add(&Pointer);
+	JITDatabase.GlobalVarLookups.Add((void**)&Ref->Pointer);
 }
 
-FJitRef_PropertyOffset::FJitRef_PropertyOffset(uint64 PropertyRef)
+void FJitRef_PropertyOffset::Register(FJitRef_PropertyOffset* Ref, uint64 PropertyRef)
 {
-	Offset = 0xffff;
+	Ref->Offset = 0xffff;
 
 	auto& JITDatabase = FJITDatabase::Get();
-	JITDatabase.PropertyOffsetLookups.Add(TPair<uint64,uint32*>(PropertyRef, &Offset));
+	JITDatabase.PropertyOffsetLookups.Add(TPair<uint64,uint32*>(PropertyRef, &Ref->Offset));
 }
 
 #if AS_JIT_VERIFY_PROPERTY_OFFSETS

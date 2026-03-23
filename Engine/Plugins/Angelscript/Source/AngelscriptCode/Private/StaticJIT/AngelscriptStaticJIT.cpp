@@ -1236,8 +1236,8 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 	}
 
 	// Make sure we're registering the function to the JIT
-	FunctionFoot += FString::Printf(TEXT("AS_FORCE_LINK static const FStaticJITFunction %s_Register(0x%xu, &%s_VMEntry, %s, (asJITFunction_Raw)(void*)&%s);\n\n"),
-		*FunctionName,
+	File->StaticInitializationCode += FString::Printf(
+		TEXT("FStaticJITFunction::Register( 0x%xu, &%s_VMEntry, %s, (asJITFunction_Raw)(void*)&%s );\n"),
 		FunctionId,
 		*FunctionName,
 		*ParmsFunc,
@@ -1653,9 +1653,10 @@ FString FStaticJITContext::ReferenceFunction(asCScriptFunction* Function)
 		// Add reference to precompiled data
 		auto Ref = JIT->PrecompiledData->ReferenceFunction(Function);
 
-		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_Function %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("FJitRef_Function %s(0x%llx);"), *SymbolName, Ref.OldReference);
 		File->ExternalDeclarations.Add(Function, Decl);
 		JIT->ExternalReferenceNames.Add(Function, SymbolName);
+		File->StaticInitializationCode += FString::Printf(TEXT("FJitRef_Function::Register(&%s);\n"), *SymbolName);
 
 		return FString::Printf(TEXT("%s.Get()"), *SymbolName);
 	}
@@ -1708,9 +1709,10 @@ FString FStaticJITContext::ReferenceSystemFunctionPointer(asCScriptFunction* Fun
 		// Add reference to precompiled data
 		auto Ref = JIT->PrecompiledData->ReferenceFunction(Function);
 
-		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_SystemFunctionPointer %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("FJitRef_SystemFunctionPointer %s(0x%llx);"), *SymbolName, Ref.OldReference);
 		File->ExternalDeclarations.Add(SystemFunctionPtr, Decl);
 		JIT->ExternalReferenceNames.Add(SystemFunctionPtr, SymbolName);
+		File->StaticInitializationCode += FString::Printf(TEXT("FJitRef_SystemFunctionPointer::Register(&%s);\n"), *SymbolName);
 
 		return SymbolName;
 	}
@@ -1749,9 +1751,10 @@ FString FStaticJITContext::ReferenceTypeInfo(asITypeInfo* TypeInfo)
 		// Add reference to precompiled data
 		auto Ref = JIT->PrecompiledData->ReferenceTypeInfo(TypeInfo);
 
-		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_Type %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("FJitRef_Type %s(0x%llx);"), *SymbolName, Ref.OldReference);
 		File->ExternalDeclarations.Add(TypeInfo, Decl);
 		JIT->ExternalReferenceNames.Add(TypeInfo, SymbolName);
+		File->StaticInitializationCode += FString::Printf(TEXT("FJitRef_Type::Register(&%s);\n"), *SymbolName);
 
 		return FString::Printf(TEXT("%s.Get()"), *SymbolName);
 	}
@@ -1896,9 +1899,10 @@ FString FStaticJITContext::ReferenceObjectType(asITypeInfo* TypeInfo)
 		// Add reference to precompiled data
 		auto Ref = JIT->PrecompiledData->ReferenceTypeInfo(TypeInfo);
 
-		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_Type %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("FJitRef_Type %s(0x%llx);"), *SymbolName, Ref.OldReference);
 		File->ExternalDeclarations.Add(TypeInfo, Decl);
 		JIT->ExternalReferenceNames.Add(TypeInfo, SymbolName);
+		File->StaticInitializationCode += FString::Printf(TEXT("FJitRef_Type::Register(&%s);\n"), *SymbolName);
 
 		return FString::Printf(TEXT("%s.GetObjectType()"), *SymbolName);
 	}
@@ -1966,9 +1970,10 @@ FString FStaticJITContext::ReferenceGlobalVariable(void* GlobalVar)
 
 		SymbolName = JIT->GetUniqueSymbolName(SymbolName);
 
-		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_GlobalVar %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("FJitRef_GlobalVar %s(0x%llx);"), *SymbolName, Ref.OldReference);
 		File->ExternalDeclarations.Add(GlobalVar, Decl);
 		JIT->ExternalReferenceNames.Add(GlobalVar, SymbolName);
+		File->StaticInitializationCode += FString::Printf(TEXT("FJitRef_GlobalVar::Register(&%s);\n"), *SymbolName);
 
 		return FString::Printf(TEXT("%s.Get()"), *SymbolName);
 	}
@@ -2102,9 +2107,10 @@ FString FStaticJITContext::ReferencePropertyOffset(short Offset, int TypeId)
 
 		SymbolName = JIT->GetUniqueSymbolName(SymbolName);
 
-		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_PropertyOffset %s(0x%llx);"), *SymbolName, Ref.OldReference);
+		FString Decl = FString::Printf(TEXT("AS_FORCE_LINK FJitRef_PropertyOffset %s;"), *SymbolName);
 		File->ExternalDeclarations.Add(PropertyId, Decl);
 		JIT->ExternalReferenceNames.Add(PropertyId, SymbolName);
+		File->StaticInitializationCode += FString::Printf(TEXT("FJitRef_PropertyOffset::Register(&%s, 0x%llx);\n"), *SymbolName, Ref.OldReference);
 
 		return FString::Printf(TEXT("%s.Get()"), *SymbolName);
 	}
@@ -3696,6 +3702,32 @@ void FAngelscriptStaticJIT::WriteOutputCode()
 		FullContent.Append(TEXT("\n\n"));
 		for (const FString& Content : File.Content)
 			FullContent.Append(Content);
+
+		if (!File.StaticInitializationCode.IsEmpty())
+		{
+			FString RegisterSymbol = GetUniqueSymbolName(TEXT("REGISTER_") + File.ModuleName);
+
+			//FullContent.Append(FString::Printf(
+			//	TEXT("\n\nAS_FORCE_LINK static FStaticJITRegistration %s([]() {\n")
+			//	TEXT("%s")
+			//	TEXT("});\n\n"),
+			//	*RegisterSymbol,
+			//	*File.StaticInitializationCode
+			//));
+
+			// Calling the lambda directly instead of using a struct constructor saves slighly
+			// on binary size. Should be supported on all relevant compilers, but can swap this for the commented
+			// version above if it's too new.
+			FullContent.Append(FString::Printf(
+				TEXT("\n\nAS_FORCE_LINK static FStaticJITRegistration %s = []() {\n")
+				TEXT("%s")
+				TEXT("return FStaticJITRegistration{};\n")
+				TEXT("}();\n\n"),
+				*RegisterSymbol,
+				*File.StaticInitializationCode
+			));
+		}
+
 		FullContent += STANDARD_FOOTER;
 
 		{
