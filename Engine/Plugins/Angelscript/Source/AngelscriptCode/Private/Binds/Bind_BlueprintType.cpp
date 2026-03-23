@@ -1105,21 +1105,18 @@ void BindProperties(FAngelscriptBinds Binds, TSharedRef<FAngelscriptType> Type, 
 		bool bHasGetter = Binds.HasGetter(PropertyName, bPropertyHasSetterOrGetter);
 		bool bHasSetter = Binds.HasSetter(PropertyName, bPropertyHasSetterOrGetter);
 
-		if (!bPropertyHasSetterOrGetter)
+		if (Usage.Type->BindProperty(Usage, Params, Property))
 		{
-			if (Usage.Type->BindProperty(Usage, Params, Property))
-			{
-				// Need to replicate the BindProperty in the database
-				FAngelscriptPropertyBind DBProp;
-				DBProp.UnrealPath = Property->GetName();
-				DBProp.bCanWrite = Params.bCanWrite;
-				DBProp.bCanRead = Params.bCanRead;
-				DBProp.bCanEdit = Params.bCanEdit;
+			// Need to replicate the BindProperty in the database
+			FAngelscriptPropertyBind DBProp;
+			DBProp.UnrealPath = Property->GetName();
+			DBProp.bCanWrite = Params.bCanWrite;
+			DBProp.bCanRead = Params.bCanRead;
+			DBProp.bCanEdit = Params.bCanEdit;
 
-				if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
-					DBProperties.Add(DBProp);
-				continue;
-			}
+			if (!Property->HasAnyPropertyFlags(CPF_EditorOnly))
+				DBProperties.Add(DBProp);
+			continue;
 		}
 
 		FAngelscriptPropertyBind DBProp;

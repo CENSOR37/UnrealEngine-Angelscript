@@ -192,6 +192,21 @@ struct ANGELSCRIPTCODE_API FAngelscriptBindHelpers
 		FBoolProperty* Prop = (FBoolProperty*)Function->userData;
 		return Prop->SetPropertyValue_InContainer(Container, Value);
 	}
+
+	static bool GetBoolFromPropertyGetter(void* Container, asCScriptFunction* Function)
+	{
+		FProperty* Property = (FProperty*)Function->userData;
+
+		bool bValue = false;
+		Property->CallGetter(Container, &bValue);
+		return bValue;
+	}
+
+	static void SetBoolFromPropertySetter(void* Container, asCScriptFunction* Function, bool Value)
+	{
+		auto* Prop = (FProperty*)Function->userData;
+		Prop->CallSetter(Container, &Value);
+	}
 };
 
 struct FScriptStructType

@@ -241,7 +241,10 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 		if (Params.bCanRead && !BindClass.HasGetter(NativeProperty->GetName(), true))
 		{
 			FString Decl = FString::Printf(TEXT("bool Get%s() const"), *PropName);
-			BindClass.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetBoolFromProperty), (void*)NativeProperty);
+			if (NativeProperty->HasGetter())
+				BindClass.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetBoolFromPropertyGetter), (void*)NativeProperty);
+			else
+				BindClass.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::GetBoolFromProperty), (void*)NativeProperty);
 			
 			// Only if bAllowImplicitPropertyAccessors is false since it ends up being set as such anyways in that case and
 			// can cause issues with the function.traits if called twice unnecessarily
@@ -268,7 +271,10 @@ struct FBoolType : TPrimitiveAngelscriptType<bool, FBoolProperty>
 		if ((Params.bCanWrite || Params.bCanEdit) && !BindClass.HasSetter(NativeProperty->GetName(), true))
 		{
 			FString Decl = FString::Printf(TEXT("void Set%s(bool Value)"), *PropName);
-			BindClass.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::SetBoolFromProperty), Params, (void*)NativeProperty);
+			if (NativeProperty->HasSetter())
+				BindClass.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::SetBoolFromPropertySetter), Params, (void*)NativeProperty);
+			else
+				BindClass.Method(Decl, FUNC_TRIVIAL(FAngelscriptBindHelpers::SetBoolFromProperty), Params, (void*)NativeProperty);
 			
 			// Only if bAllowImplicitPropertyAccessors is false since it ends up being set as such anyways in that case and
 			// can cause issues with the function.traits if called twice unnecessarily 
