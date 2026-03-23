@@ -75,21 +75,22 @@ void BindBlueprintCallable(
 	}
 
 	// Actually bind into angelscript engine
-	if (Signature.bStaticInScript)
+	if (Signature.TargetType == FAngelscriptFunctionSignature::EBindTargetType::Method)
 	{
-		// Some functions have a meta tag to put them in global scope
-		if (Signature.bGlobalScope)
-		{
-			int GlobalFunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, FunctionPointers);
-			Signature.ModifyScriptFunction(GlobalFunctionId);
-		}
-
+		// Member methods should be bound as THISCALL
+		int FunctionId = FAngelscriptBinds::BindMethodDirect(
+			InType->GetAngelscriptTypeName(),
+			Signature.Declaration, FunctionPointers.FunctionPointer, asCALL_THISCALL, FunctionPointers);
+		Signature.ModifyScriptFunction(FunctionId);
+	}
+	else if (Signature.TargetType == FAngelscriptFunctionSignature::EBindTargetType::GlobalFunction)
+	{
 		// Static functions should be bound as a global function in a namespace
 		FAngelscriptBinds::FNamespace ns(Signature.ClassName);
 		int FunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, FunctionPointers);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
-	else if (Signature.bStaticInUnreal)
+	else if (Signature.TargetType == FAngelscriptFunctionSignature::EBindTargetType::MixinMethod)
 	{
 		// This is a static function converted through mixin to a script member function
 		int FunctionId = FAngelscriptBinds::BindMethodDirect(
@@ -98,13 +99,35 @@ void BindBlueprintCallable(
 			asCALL_CDECL_OBJFIRST, FunctionPointers);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
+	else if (Signature.TargetType == FAngelscriptFunctionSignature::EBindTargetType::MixinConstructor)
+	{
+		// This is a static function converted through mixin to a script member function
+		int FunctionId = FAngelscriptBinds::BindBehaviourDirect(
+			Signature.ClassName, asEBehaviours::asBEHAVE_CONSTRUCT,
+			Signature.Declaration, FunctionPointers.FunctionPointer,
+			asCALL_CDECL_OBJFIRST, FunctionPointers);
+		Signature.ModifyScriptFunction(FunctionId);
+	}
+	else if (Signature.TargetType == FAngelscriptFunctionSignature::EBindTargetType::MixinImplicitConstructor)
+	{
+		// This is a static function converted through mixin to a script member function
+		int FunctionId = FAngelscriptBinds::BindBehaviourDirect(
+			Signature.ClassName, asEBehaviours::asBEHAVE_CONSTRUCT,
+			Signature.Declaration, FunctionPointers.FunctionPointer,
+			asCALL_CDECL_OBJFIRST, FunctionPointers);
+		Signature.ModifyScriptFunction(FunctionId);
+		FAngelscriptBinds::MarkAsImplicitConstructor();
+	}
+	else if (Signature.TargetType == FAngelscriptFunctionSignature::EBindTargetType::GlobalScopeFunction)
+	{
+		// Some functions have a meta tag to put them in global scope
+		int GlobalFunctionId = FAngelscriptBinds::BindGlobalFunction(Signature.Declaration, FunctionPointers);
+		Signature.ModifyScriptFunction(GlobalFunctionId);
+	}
 	else
 	{
-		// Member methods should be bound as THISCALL
-		int FunctionId = FAngelscriptBinds::BindMethodDirect(
-			InType->GetAngelscriptTypeName(),
-			Signature.Declaration, FunctionPointers.FunctionPointer, asCALL_THISCALL, FunctionPointers);
-		Signature.ModifyScriptFunction(FunctionId);
+		checkf(false, TEXT("Unknown bind target type"));
+		return;
 	}
 
 #if AS_CAN_GENERATE_JIT

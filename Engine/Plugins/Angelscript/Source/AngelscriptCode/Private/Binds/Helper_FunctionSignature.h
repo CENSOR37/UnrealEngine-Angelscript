@@ -33,10 +33,22 @@ static const FName NAME_ScriptNoDiscard("ScriptNoDiscard");
 static const FName NAME_ScriptAllowDiscard("ScriptAllowDiscard");
 static const FName NAME_ScriptAllowTemporaryThis("ScriptAllowTemporaryThis");
 static const FName NAME_UnsafeDuringActorConstruction("UnsafeDuringActorConstruction");
+static const FName NAME_ScriptMixinConstructor("ScriptMixinConstructor");
+static const FName NAME_ScriptMixinImplicitConstructor("ScriptMixinImplicitConstructor");
 #endif
 
 struct FAngelscriptFunctionSignature
 {
+	enum class EBindTargetType : uint8
+	{
+		GlobalFunction,
+		GlobalScopeFunction,
+		Method,
+		MixinMethod,
+		MixinConstructor,
+		MixinImplicitConstructor,
+	};
+
 	TArray<FAngelscriptTypeUsage> ArgumentTypes;
 	FAngelscriptTypeUsage ReturnType;
 
@@ -50,10 +62,8 @@ struct FAngelscriptFunctionSignature
 	FString Declaration;
 	FString ClassName;
 
-	bool bStaticInScript = false;
-	bool bStaticInUnreal = false;
+	EBindTargetType TargetType;
 
-	bool bGlobalScope = false;
 	bool bNotAngelscriptProperty = false;
 	bool bTrivial = false;
 	bool bBlueprintProtected = false;
@@ -270,11 +280,12 @@ struct FAngelscriptFunctionSignature
 
 		// Figure out the namespace for static functions
 		bool bForceConst = false;
-		bStaticInUnreal = Function->HasAnyFunctionFlags(FUNC_Static);
+		bool bStaticInUnreal = Function->HasAnyFunctionFlags(FUNC_Static);
+		bool bStaticInScript = false;
+
 		if (bStaticInUnreal)
 		{
 			FString Namespace = GetScriptNamespaceForClass(InType, Function);
-			bGlobalScope = Function->HasMetaData(NAME_Signature_ScriptGlobalScope);
 
 			bool bFoundMixin = false;
 			// If our class is marked as `ScriptMixin` or function as `ScriptMethod`, and our argument matches, bind it as a member
@@ -314,13 +325,29 @@ struct FAngelscriptFunctionSignature
 					ArgumentDefaults.RemoveAt(0);
 					ClassName = FoundMixin;
 
-					bStaticInScript = false;
 					bFoundMixin = true;
 
 					if (WorldContextArgument >= 0)
 						WorldContextArgument -= 1;
 					if (DeterminesOutputTypeArgument >= 0)
 						DeterminesOutputTypeArgument -= 1;
+
+					if (Function->HasMetaData(NAME_ScriptMixinConstructor))
+						TargetType = EBindTargetType::MixinConstructor;
+					else if (Function->HasMetaData(NAME_ScriptMixinImplicitConstructor))
+						TargetType = EBindTargetType::MixinImplicitConstructor;
+					else
+						TargetType = EBindTargetType::MixinMethod;
+
+					if (TargetType != EBindTargetType::MixinMethod
+						&& Function->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintEvent | FUNC_BlueprintPure))
+					{
+						// Show an error if we made a mixin constructor/destructor accessible from blueprint,
+						// because unreal won't understand these and calling them is always a potential crash or leak
+						UE_LOG(Angelscript, Error,
+							TEXT("Mixin constructor %s is accessible from blueprint, but blueprint does not understand uninitialized struct pointers. Use only ScriptCallable with mixin constructors."),
+							*Function->GetPathName());
+					}
 				}
 			}
 
@@ -328,11 +355,18 @@ struct FAngelscriptFunctionSignature
 			{
 				ClassName = Namespace;
 				bStaticInScript = true;
+
+				const bool bGlobalScope = Function->HasMetaData(NAME_Signature_ScriptGlobalScope);
+				if (bGlobalScope)
+					TargetType = EBindTargetType::GlobalScopeFunction;
+				else
+					TargetType = EBindTargetType::GlobalFunction;
 			}
 		}
 		else
 		{
 			ClassName = InType->GetAngelscriptTypeName();
+			TargetType = EBindTargetType::Method;
 		}
 
 		// Build the declaration for the function
@@ -359,9 +393,7 @@ struct FAngelscriptFunctionSignature
 		Declaration = DBBind.Declaration;
 		WorldContextArgument = DBBind.WorldContextArgument;
 		DeterminesOutputTypeArgument = DBBind.DeterminesOutputTypeArgument;
-		bStaticInUnreal = DBBind.bStaticInUnreal;
-		bStaticInScript = DBBind.bStaticInScript;
-		bGlobalScope = DBBind.bGlobalScope;
+		TargetType = (EBindTargetType)DBBind.BindTargetType;
 		bNotAngelscriptProperty = DBBind.bNotAngelscriptProperty;
 		bTrivial = DBBind.bTrivial;
 		ClassName = DBBind.ClassName.Len() != 0 ? DBBind.ClassName : InType->GetAngelscriptTypeName();
@@ -400,13 +432,11 @@ struct FAngelscriptFunctionSignature
 	{
 		DBBind.Declaration = Declaration;
 		DBBind.UnrealPath = Function->GetName();
-		if (bStaticInUnreal)
+		if (TargetType != EBindTargetType::Method)
 			DBBind.ClassName = ClassName;
 		DBBind.WorldContextArgument = WorldContextArgument;
 		DBBind.DeterminesOutputTypeArgument = DeterminesOutputTypeArgument;
-		DBBind.bStaticInUnreal = bStaticInUnreal;
-		DBBind.bStaticInScript = bStaticInScript;
-		DBBind.bGlobalScope = bGlobalScope;
+		DBBind.BindTargetType = (uint8)TargetType;
 		DBBind.bNotAngelscriptProperty = bNotAngelscriptProperty;
 		DBBind.bTrivial = bTrivial;
 		if (Function->HasAnyFunctionFlags(FUNC_BlueprintEvent))
@@ -505,6 +535,7 @@ struct FAngelscriptFunctionSignature
 			ScriptTooltip += TEXT("\n");
 		}*/
 
+		bool bStaticInScript = (TargetType == EBindTargetType::GlobalFunction || TargetType == EBindTargetType::GlobalScopeFunction);
 		if (!bStaticInScript)
 			ScriptTooltip += FString::Printf(TEXT("%s Target;\n"), *ClassName);
 		if (ReturnType.IsValid())

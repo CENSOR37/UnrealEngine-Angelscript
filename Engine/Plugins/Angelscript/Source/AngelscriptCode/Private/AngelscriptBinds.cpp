@@ -298,7 +298,21 @@ int FAngelscriptBinds::BindMethod(FBindString Signature, FASBindFunctionPointers
 int FAngelscriptBinds::BindMethodDirect(FBindString ClassName, FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv, FASBindFunctionPointers FunctionPointers, void* UserData)
 {
 	auto& Manager = FAngelscriptManager::Get();
-	int32 FunctionId = Manager.Engine->RegisterObjectMethod(ClassName.ToCString(), Signature.ToCString(), Function, CallConv, FunctionPointers.FunctionCaller);
+	int32 FunctionId = Manager.Engine->RegisterObjectMethod(
+		ClassName.ToCString(), Signature.ToCString(),
+		Function, CallConv, FunctionPointers.FunctionCaller);
+	OnBind(FunctionId, UserData, nullptr);
+	return FunctionId;
+}
+
+int FAngelscriptBinds::BindBehaviourDirect(FBindString ClassName, asEBehaviours Behaviour, FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv, FASBindFunctionPointers FunctionPointers, void* UserData)
+{
+	auto& Manager = FAngelscriptManager::Get();
+	int FunctionId = Manager.Engine->RegisterObjectBehaviour(
+		ClassName.ToCString(), Behaviour, Signature.ToCString(),
+		FunctionPointers.FunctionPointer,
+		FunctionPointers.GetCallConv(),
+		FunctionPointers.FunctionCaller);
 	OnBind(FunctionId, UserData, nullptr);
 	return FunctionId;
 }

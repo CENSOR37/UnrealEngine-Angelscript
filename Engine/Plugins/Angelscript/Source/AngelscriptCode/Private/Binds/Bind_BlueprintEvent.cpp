@@ -509,7 +509,7 @@ void BindBlueprintEvent(
 		Sig->bZeroReturnPtr = !Sig->bInitReturn && Sig->ReturnType.Type->IsObjectPointer();
 	}
 
-	if (Signature.bStaticInScript)
+	if (Signature.TargetType == FAngelscriptFunctionSignature::EBindTargetType::GlobalFunction)
 	{
 		Sig->StaticObject = InType->GetClass(FAngelscriptTypeUsage::DefaultUsage)->GetDefaultObject(false);
 
@@ -518,7 +518,7 @@ void BindBlueprintEvent(
 			asFUNCTION(CallStaticWithSignature), asCALL_GENERIC, FASBindFunctionPointers{}, Sig);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
-	else if (Signature.bStaticInUnreal)
+	else if (Signature.TargetType == FAngelscriptFunctionSignature::EBindTargetType::MixinMethod)
 	{
 		Sig->StaticObject = InType->GetClass(FAngelscriptTypeUsage::DefaultUsage)->GetDefaultObject(false);
 
@@ -531,12 +531,17 @@ void BindBlueprintEvent(
 			asFUNCTION(CallMixinWithSignature), asCALL_GENERIC, FASBindFunctionPointers{}, Sig);
 		Signature.ModifyScriptFunction(FunctionId);
 	}
-	else
+	else if (Signature.TargetType == FAngelscriptFunctionSignature::EBindTargetType::Method)
 	{
 		int32 FunctionId = FAngelscriptBinds::BindMethodDirect(InType->GetAngelscriptTypeName(),
 			Signature.Declaration,
 			asFUNCTION(CallEventWithSignature), asCALL_GENERIC, FASBindFunctionPointers{}, Sig);
 		Signature.ModifyScriptFunction(FunctionId);
+	}
+	else
+	{
+		checkf(false, TEXT("Bind target type is not supported for BlueprintEvent"));
+		return;
 	}
 
 #if WITH_EDITOR

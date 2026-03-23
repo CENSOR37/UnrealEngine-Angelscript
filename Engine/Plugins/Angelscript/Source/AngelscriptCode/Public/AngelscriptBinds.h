@@ -539,6 +539,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 	static int BindGlobalGenericFunction(FBindString Signature, void(CDECL* Function)(asIScriptGeneric*), void* UserData = nullptr);
 	static void BindGlobalVariable(FBindString Signature, const void* Address);
 	static int BindMethodDirect(FBindString ClassName, FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv, FASBindFunctionPointers FunctionPointers, void* UserData = nullptr);
+	static int BindBehaviourDirect(FBindString ClassName, asEBehaviours Behaviour, FBindString Signature, asSFuncPtr Function, asECallConvTypes CallConv, FASBindFunctionPointers FunctionPointers, void* UserData = nullptr);
 
 	static int CompileOutInTest(int FunctionId);
 	static int CompileOutIfNoLog(int FunctionId);
@@ -582,6 +583,8 @@ struct ANGELSCRIPTCODE_API FAngelscriptBinds
 		SetPreviousBoundPropertyPureConstant(RawValue);
 	}
 
+	static void MarkAsImplicitConstructor();
+
 private:
 	static FAngelscriptBinds ValueClass(FBindString Name, FBindFlags Flags, int32 Size);
 
@@ -597,8 +600,6 @@ private:
 	int BindMethod(FBindString Signature, FASBindFunctionPointers Caller, const FAngelscriptType::FBindParams& BindParams, void* UserData = nullptr);
 	void BindProperty(FBindString Signature, size_t Offset);
 	void BindProperty(FBindString Signature, size_t Offset, const FAngelscriptType::FBindParams& BindParams);
-
-	void MarkAsImplicitConstructor();
 
 	static void OnBind(int FunctionId, void* UserData, const FAngelscriptType::FBindParams* BindParams);
 	static int PreviouslyBoundFunction;
