@@ -79,6 +79,10 @@ public:
 	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
 	bool bMarkNonUpropertyPropertiesAsTransient = false;
 
+	/* Some properties are implicitly treated as UPROPERTY:s to be seen correctly by the GC, if true this ensures such properties are marked as not replicated to avoid unintentional replication of them. Only applies to properties in structs. */
+	UPROPERTY(Config, EditDefaultsOnly, Category = "Angelscript", Meta = (ConfigRestartRequired = true))
+	bool bMarkNonUpropertyPropertiesAsNotReplicated = false;
+
 	/**
 	 * Whether to deprecate or disallow the usage of AAnyClass::StaticClass().
 	 * The newer alternative does not require the StaticClass call, the class name can be used directly.

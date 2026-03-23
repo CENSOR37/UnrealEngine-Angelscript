@@ -316,6 +316,12 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 			PropDesc->bTransient = true;
 		}
 
+		if (AngelscriptSettings->bMarkNonUpropertyPropertiesAsNotReplicated && ClassData.NewClass->bIsStruct)
+		{
+			// Properties without a UPROPERTY macro are marked as NotReplicated by default to avoid unintentional replication
+			PropDesc->bSkipReplication = true;
+		}
+
 		ClassData.NewClass->Properties.Add(PropDesc);
 	}
 
