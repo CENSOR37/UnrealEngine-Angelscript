@@ -26,4 +26,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AVolume(FAngelscriptBinds::EOr
 		Volume->bColored = true;
 	});
 
+#if WITH_EDITOR
+	// Add meta tag to base volume class to prevent blueprints from being made of angelscript volume classes
+	// Unreal does not support blueprinted volumes, as their brushes will break
+	AVolume::StaticClass()->SetMetaData(TEXT("NoBlueprintsOfChildren"), TEXT(""));
+#endif
 });
