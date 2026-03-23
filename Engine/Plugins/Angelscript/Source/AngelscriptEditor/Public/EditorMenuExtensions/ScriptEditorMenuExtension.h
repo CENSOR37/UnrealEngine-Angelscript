@@ -95,7 +95,7 @@ protected:
 
 	struct FExtenderSelection
 	{
-		TArray<UObject*> SelectedObjects;
+		TArray<TWeakObjectPtr<UObject>> SelectedObjects;
 		TArray<FAssetData> SelectedAssets;
 	};
 
@@ -124,12 +124,13 @@ private:
 	void BuildMenu(class FMenuBuilder& MenuBuilder, TArray<UFunction*> Functions, FExtenderSelection Selection) const;
 	void AddMenuEntry(class FMenuBuilder& MenuBuilder, UFunction* Function, FExtenderSelection Selection) const;
 
-	void BuildToolMenuSection(struct FToolMenuSection& MenuSection, FExtenderSelection Selection, bool bIsMenu) const;
-	void AddToolMenuEntry(struct FToolMenuSection& MenuSection, UFunction* Function, FExtenderSelection Selection) const;
-	void AddToolMenuButton(struct FToolMenuSection& MenuSection, UFunction* Function, FExtenderSelection Selection) const;
+	void BuildToolMenuSection(struct FToolMenuSection& MenuSection, bool bIsMenu) const;
+	void AddToolMenuEntry(struct FToolMenuSection& MenuSection, UFunction* Function) const;
+	void AddToolMenuButton(struct FToolMenuSection& MenuSection, UFunction* Function) const;
 
 	FUIAction CreateUIAction(UFunction* Function, FExtenderSelection Selection) const;
-	FToolUIAction CreateToolUIAction(UFunction* Function, FExtenderSelection Selection) const;
+	FToolUIAction CreateToolUIAction(UFunction* Function) const;
+	FExtenderSelection GetSelectionFromToolMenuContext(const FToolMenuContext& Context) const;
 
 	static void UnregisterExtensions();
 	static void RegisterExtensions();

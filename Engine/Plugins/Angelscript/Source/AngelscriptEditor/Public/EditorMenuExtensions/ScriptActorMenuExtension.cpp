@@ -8,9 +8,9 @@ TArray<UFunction*> UScriptActorMenuExtension::GatherExtensionFunctions() const
 	if (CurrentSelection.SelectedObjects.Num() != 0)
 	{
 		bool bAnyActorSupported = false;
-		for (UObject* Object : CurrentSelection.SelectedObjects)
+		for (auto Object : CurrentSelection.SelectedObjects)
 		{
-			AActor* Actor = Cast<AActor>(Object);
+			AActor* Actor = Cast<AActor>(Object.Get());
 			if (Actor == nullptr)
 				continue;
 
@@ -58,9 +58,9 @@ TArray<UFunction*> UScriptActorMenuExtension::GatherExtensionFunctions() const
 			return true;
 
 		bool bAnyActorSupported = false;
-		for (UObject* Object : CurrentSelection.SelectedObjects)
+		for (auto Object : CurrentSelection.SelectedObjects)
 		{
-			AActor* Actor = Cast<AActor>(Object);
+			AActor* Actor = Cast<AActor>(Object.Get());
 			if (Actor == nullptr)
 				continue;
 
@@ -88,9 +88,9 @@ void UScriptActorMenuExtension::CallFunctionOnSelection(UFunction* Function, FEx
 	}
 
 	TArray<UObject*> CallWithObjects;
-	for (UObject* Object : Selection.SelectedObjects)
+	for (auto Object : Selection.SelectedObjects)
 	{
-		AActor* Actor = Cast<AActor>(Object);
+		AActor* Actor = Cast<AActor>(Object.Get());
 		if (Actor == nullptr)
 			continue;
 		if (!SupportsActor(Actor))

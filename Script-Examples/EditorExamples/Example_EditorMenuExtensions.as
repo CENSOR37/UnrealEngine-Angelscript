@@ -39,7 +39,51 @@ class UExampleActorMenuExtension : UScriptActorMenuExtension
 	void OpensPromptForParameters(AActor SelectedActor, bool bCheckboxParameter = true, FVector VectorParameter = FVector::ZeroVector)
 	{
 	}
-};
+
+	// The ActionIsVisible meta tag can show/hide an option based on conditions
+	UFUNCTION(CallInEditor, Category = "Example Category", Meta = (ActionIsVisible = "Example_IsVisible"))
+	void ExampleConditionalOption()
+	{
+	}
+
+	UFUNCTION()
+	bool Example_IsVisible()
+	{
+		return true;
+	}
+
+	// The ActionCanExecute meta tag determines whether the option is clickable or whether it is grayed out
+	UFUNCTION(CallInEditor, Category = "Example Category", Meta = (ActionCanExecute = "Example_CanExecute"))
+	void ExampleGrayedOutOption()
+	{
+	}
+
+	UFUNCTION()
+	bool Example_CanExecute()
+	{
+		return false;
+	}
+
+	/**
+	 * We can use ActionType 'Check' and the ActionIsChecked meta tag to create an option with a checkmark
+	 * Available ActionTypes are 'Button', 'ToggleButton', 'RadioButton', 'Check', 'CollapsedButton'
+	 * Not every action type will be applicable to every type of menu/toolbar.
+	 */
+	UFUNCTION(CallInEditor, Category = "Example Category", Meta = (ActionType = "Check", ActionIsChecked = "Example_IsChecked"))
+	void ExampleCheckboxOption()
+	{
+
+	}
+
+	UFUNCTION()
+	bool Example_IsChecked()
+	{
+		AActor SelectedActor = GetSelectedActor();
+		if (SelectedActor != nullptr && !SelectedActor.IsHidden())
+			return true;	
+		return false;
+	}
+}
 
 /**
  * Using UScriptAssetMenuExtension allows adding options to the context menu
@@ -52,13 +96,12 @@ class UExampleAssetMenuExtension : UScriptAssetMenuExtension
 
 	// When clicked, will be called once for every selected texture asset
 	UFUNCTION(CallInEditor, Category = "Example Texture Actions")
-	void ExampleModifyTextureLODBias(FAssetData SelectedAsset, int LODBias = 0)
+	void ExampleModifyTextureLODBias(UTexture2D SelectedTexture, int LODBias = 0)
 	{
-		UTexture2D SelectedTexture = Cast<UTexture2D>(SelectedAsset.GetSoftObjectPath().TryLoad());
 		SelectedTexture.Modify();
 		SelectedTexture.LODBias = LODBias;
 	}
-};
+}
 
 /**
  * Other editor menus can be extended with UScriptEditorMenuExtension.
@@ -78,7 +121,7 @@ class UExampleEditorMenuExtension : UScriptEditorMenuExtension
 	void ExampleSubMenuOption()
 	{
 	}
-};
+}
 
 /**
  * Toolbars can also be extended. Each function will become its own toolbar button.
@@ -99,6 +142,6 @@ class UExampleToolbarExtension : UScriptEditorMenuExtension
 	void ExampleToolbarButtonWithDisplayName()
 	{
 	}
-};
+}
 
 #endif

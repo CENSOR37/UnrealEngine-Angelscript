@@ -21,6 +21,10 @@
 #include "ToolMenuSection.h"
 #include "ScopedTransaction.h"
 #include "UObject/UObjectIterator.h"
+#include "ContentBrowserMenuContexts.h"
+#include "LevelEditorMenuContext.h"
+#include "Editor.h"
+#include "Selection.h"
 
 void UScriptEditorMenuExtension::InitializeExtensions()
 {
@@ -176,11 +180,13 @@ void UScriptEditorMenuExtension::AddMenuEntry(class FMenuBuilder& MenuBuilder, U
 		DisplayName,
 		Function->GetToolTipText(),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), FName(*IconName)),
-		CreateUIAction(Function, Selection)
+		CreateUIAction(Function, Selection),
+		NAME_None,
+		GetExtensionActionType(Function)
 	);
 }
 
-void UScriptEditorMenuExtension::AddToolMenuEntry(FToolMenuSection& MenuSection, UFunction* Function, FExtenderSelection Selection) const
+void UScriptEditorMenuExtension::AddToolMenuEntry(FToolMenuSection& MenuSection, UFunction* Function) const
 {
 	FString IconName = Function->GetMetaData(NAME_EXT_EditorIcon);
 	if (IconName.IsEmpty())
@@ -195,12 +201,12 @@ void UScriptEditorMenuExtension::AddToolMenuEntry(FToolMenuSection& MenuSection,
 		DisplayName,
 		Function->GetToolTipText(),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), FName(*IconName)),
-		CreateToolUIAction(Function, Selection),
+		CreateToolUIAction(Function),
 		GetExtensionActionType(Function)
 	);
 }
 
-void UScriptEditorMenuExtension::AddToolMenuButton(FToolMenuSection& MenuSection, UFunction* Function, FExtenderSelection Selection) const
+void UScriptEditorMenuExtension::AddToolMenuButton(FToolMenuSection& MenuSection, UFunction* Function) const
 {
 	FString IconName = Function->GetMetaData(NAME_EXT_EditorIcon);
 	if (IconName.IsEmpty())
@@ -212,7 +218,7 @@ void UScriptEditorMenuExtension::AddToolMenuButton(FToolMenuSection& MenuSection
 
 	auto Entry = FToolMenuEntry::InitToolBarButton(
 		Function->GetFName(),
-		CreateToolUIAction(Function, Selection),
+		CreateToolUIAction(Function),
 		DisplayName,
 		Function->GetToolTipText(),
 		FSlateIcon(FAppStyle::GetAppStyleSetName(), FName(*IconName)),
@@ -226,10 +232,21 @@ void UScriptEditorMenuExtension::AddToolMenuButton(FToolMenuSection& MenuSection
 	MenuSection.AddEntry(Entry);
 }
 
-FToolUIAction UScriptEditorMenuExtension::CreateToolUIAction(UFunction* Function, FExtenderSelection Selection) const
+UScriptEditorMenuExtension::FExtenderSelection UScriptEditorMenuExtension::GetSelectionFromToolMenuContext(const FToolMenuContext& Context) const
+{
+	FExtenderSelection Selection;
+
+	auto* ContentBrowserContext = Context.FindContext<UContentBrowserAssetContextMenuContext>();
+	if (ContentBrowserContext != nullptr)
+		Selection.SelectedAssets.Append(ContentBrowserContext->SelectedAssets);
+
+	return Selection;
+}
+
+FToolUIAction UScriptEditorMenuExtension::CreateToolUIAction(UFunction* Function) const
 {
 	FToolUIAction Action;
-	Action.ExecuteAction = FToolMenuExecuteAction::CreateLambda([Extension=this, Function, Selection](const FToolMenuContext& Context)
+	Action.ExecuteAction = FToolMenuExecuteAction::CreateLambda([Extension=this, Function](const FToolMenuContext& Context)
 	{
 		if (FSlateApplication::Get().GetModifierKeys().IsShiftDown())
 		{
@@ -247,8 +264,10 @@ FToolUIAction UScriptEditorMenuExtension::CreateToolUIAction(UFunction* Function
 
 			TGuardValue<const FToolMenuContext*> ScopeActiveContext(TempObject->ActiveToolMenuContext, &Context);
 
+			FExtenderSelection Selection = Extension->GetSelectionFromToolMenuContext(Context);
+
 			FEditorScriptExecutionGuard ScriptGuard;
-			TGuardValue<FExtenderSelection> ScopeSelection(TempObject->CurrentSelection, Selection);
+			TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Selection);
 			FScopedTransaction Transaction(FText::FromString(Function->GetDisplayNameText().ToString()));
 
 			TempObject->CallFunctionOnSelection(Function, Selection);
@@ -260,11 +279,11 @@ FToolUIAction UScriptEditorMenuExtension::CreateToolUIAction(UFunction* Function
 	if (!CanExecute.IsEmpty())
 	{
 		Action.CanExecuteAction = FToolMenuCanExecuteAction::CreateLambda(
-			[Extension=this, Function, Selection, FuncName=FName(CanExecute)](const FToolMenuContext& Context) -> bool
+			[Extension=this, Function, FuncName=FName(CanExecute)](const FToolMenuContext& Context) -> bool
 			{
 				FEditorScriptExecutionGuard ScriptGuard;
 				TGuardValue<const FToolMenuContext*> ScopeActiveContext(Extension->ActiveToolMenuContext, &Context);
-				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Selection);
+				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Extension->GetSelectionFromToolMenuContext(Context));
 
 				UFunction* ExecFunction = Extension->FindFunction(FuncName);
 				if (ExecFunction == nullptr)
@@ -284,11 +303,11 @@ FToolUIAction UScriptEditorMenuExtension::CreateToolUIAction(UFunction* Function
 	if (!IsVisible.IsEmpty())
 	{
 		Action.IsActionVisibleDelegate = FToolMenuIsActionButtonVisible::CreateLambda(
-			[Extension=this, Function, Selection, FuncName=FName(IsVisible)](const FToolMenuContext& Context) -> bool
+			[Extension=this, Function, FuncName=FName(IsVisible)](const FToolMenuContext& Context) -> bool
 			{
 				FEditorScriptExecutionGuard ScriptGuard;
 				TGuardValue<const FToolMenuContext*> ScopeActiveContext(Extension->ActiveToolMenuContext, &Context);
-				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Selection);
+				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Extension->GetSelectionFromToolMenuContext(Context));
 
 				UFunction* ExecFunction = Extension->FindFunction(FuncName);
 				if (ExecFunction == nullptr)
@@ -308,11 +327,11 @@ FToolUIAction UScriptEditorMenuExtension::CreateToolUIAction(UFunction* Function
 	if (!IsChecked.IsEmpty())
 	{
 		Action.GetActionCheckState = FToolMenuGetActionCheckState::CreateLambda(
-			[Extension=this, Function, Selection, FuncName=FName(IsChecked)](const FToolMenuContext& Context) -> ECheckBoxState
+			[Extension=this, Function, FuncName=FName(IsChecked)](const FToolMenuContext& Context) -> ECheckBoxState
 			{
 				FEditorScriptExecutionGuard ScriptGuard;
 				TGuardValue<const FToolMenuContext*> ScopeActiveContext(Extension->ActiveToolMenuContext, &Context);
-				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Selection);
+				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Extension->GetSelectionFromToolMenuContext(Context));
 
 				UFunction* ExecFunction = Extension->FindFunction(FuncName);
 				if (ExecFunction == nullptr)
@@ -405,6 +424,29 @@ FUIAction UScriptEditorMenuExtension::CreateUIAction(UFunction* Function, FExten
 			});
 	}
 
+	FString IsChecked = Function->GetMetaData(NAME_EXT_ActionIsChecked);
+	if (!IsChecked.IsEmpty())
+	{
+		Action.GetActionCheckState = FGetActionCheckState::CreateLambda(
+			[Extension=this, Function, Selection, FuncName=FName(IsChecked)]() -> ECheckBoxState
+			{
+				FEditorScriptExecutionGuard ScriptGuard;
+				TGuardValue<FExtenderSelection> ScopeSelection(Extension->CurrentSelection, Selection);
+
+				UFunction* ExecFunction = Extension->FindFunction(FuncName);
+				if (ExecFunction == nullptr)
+					return ECheckBoxState::Unchecked;
+				if (ExecFunction->ReturnValueOffset != 0)
+					return ECheckBoxState::Unchecked;
+				if (CastField<FBoolProperty>(ExecFunction->GetReturnProperty()) == nullptr)
+					return ECheckBoxState::Unchecked;
+
+				bool bReturnValue = false;
+				((UObject*)Extension)->ProcessEvent(ExecFunction, &bReturnValue);
+				return bReturnValue ? ECheckBoxState::Checked : ECheckBoxState::Unchecked;
+			});
+	}
+
 	return Action;
 }
 
@@ -464,9 +506,17 @@ static TMap<FString, FFunctionCategory> SortFunctionsByCategory(TArray<UFunction
 
 		FString SortOrder = Function->GetMetaData(NAME_SortOrder);
 		if (!SortOrder.IsEmpty())
+		{
 			LexFromString(SortFun.SortOrder, *SortOrder);
+		}
 		else
-			SortFun.SortOrder = 0;
+		{
+			UASFunction* ASFunction = Cast<UASFunction>(Function);
+			if (ASFunction != nullptr)
+				SortFun.SortOrder = -1000000 + ASFunction->GetSourceLineNumber();
+			else
+				SortFun.SortOrder = 0;
+		}
 
 		FFunctionCategory* CheckCategory = nullptr;
 		for (int i = 0, Count = CategoryElements.Num(); i < Count; ++i)
@@ -556,9 +606,10 @@ void UScriptEditorMenuExtension::BuildMenu(class FMenuBuilder& MenuBuilder, TArr
 		MenuBuilder.AddSeparator();
 }
 
-void UScriptEditorMenuExtension::BuildToolMenuSection(FToolMenuSection& MenuSection, FExtenderSelection Selection, bool bIsMenu) const
+void UScriptEditorMenuExtension::BuildToolMenuSection(FToolMenuSection& MenuSection, bool bIsMenu) const
 {
 	FEditorScriptExecutionGuard ScriptGuard;
+	FExtenderSelection Selection = GetSelectionFromToolMenuContext(MenuSection.Context);
 	TGuardValue<FExtenderSelection> ScopeSelection(CurrentSelection, Selection);
 
 	{
@@ -582,9 +633,9 @@ void UScriptEditorMenuExtension::BuildToolMenuSection(FToolMenuSection& MenuSect
 		for (auto FunctionElem : Category.Functions)
 		{
 			if (bIsMenu)
-				AddToolMenuEntry(SubMenu, FunctionElem.Function, Selection);
+				AddToolMenuEntry(SubMenu, FunctionElem.Function);
 			else
-				AddToolMenuButton(SubMenu, FunctionElem.Function, Selection);
+				AddToolMenuButton(SubMenu, FunctionElem.Function);
 		}
 	};
 
@@ -601,7 +652,7 @@ void UScriptEditorMenuExtension::BuildToolMenuSection(FToolMenuSection& MenuSect
 					FToolMenuSection& SubSection = SubSubMenu->AddSection(NAME_None, FText());
 
 					for (auto FunctionElem : Category.Functions)
-						Extension->AddToolMenuEntry(SubSection, FunctionElem.Function, Selection);
+						Extension->AddToolMenuEntry(SubSection, FunctionElem.Function);
 
 					for (const FFunctionCategory& SubCategoryElem : Category.SubCategories)
 						AddSubMenuForCategory(Extension, Selection, SubSection, SubCategoryElem);
@@ -635,7 +686,7 @@ void UScriptEditorMenuExtension::BuildToolMenuSection(FToolMenuSection& MenuSect
 						FToolMenuSection& SubSection = SubSubMenu->AddSection(NAME_None, FText());
 
 						for (auto FunctionElem : Category.Functions)
-							Extension->AddToolMenuEntry(SubSection, FunctionElem.Function, Selection);
+							Extension->AddToolMenuEntry(SubSection, FunctionElem.Function);
 
 						for (const FFunctionCategory& SubCategoryElem : Category.SubCategories)
 							FSubMenuHelper::AddSubMenuForCategory(Extension, Selection, SubSection, SubCategoryElem);
@@ -874,7 +925,8 @@ void UScriptEditorMenuExtension::RegisterExtensions()
 				[CDO](const TSharedRef<FUICommandList> CommandList, const TArray<UObject*> SelectedObjects) -> TSharedRef<FExtender>
 				{
 					FExtenderSelection Selection;
-					Selection.SelectedObjects = SelectedObjects;
+					for (UObject* Object : SelectedObjects)
+						Selection.SelectedObjects.Add(Object);
 					return CDO->Extend(CommandList, Selection);
 				}
 			);
@@ -1094,7 +1146,7 @@ void UScriptEditorMenuExtension::RegisterExtensions()
 			Section.AddDynamicEntry(Registered.SectionName, FNewToolMenuSectionDelegate::CreateLambda([CDO, Menu](FToolMenuSection& DynamicSection)
 			{
 				bool bIsMenu = (Menu->MenuType == EMultiBoxType::MenuBar) || (Menu->MenuType == EMultiBoxType::Menu);
-				CDO->BuildToolMenuSection(DynamicSection, FExtenderSelection(), bIsMenu);
+				CDO->BuildToolMenuSection(DynamicSection, bIsMenu);
 			}));
 		}
 		break;
