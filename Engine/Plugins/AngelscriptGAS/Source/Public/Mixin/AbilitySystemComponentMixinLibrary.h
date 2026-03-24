@@ -218,20 +218,6 @@ public:
 	}
 
 	UFUNCTION(ScriptCallable)
-	static bool FindAbilitySpecFromGEHandle(UAbilitySystemComponent* AbilitySystemComponent, const FActiveGameplayEffectHandle Handle, FGameplayAbilitySpec& OutSpec)
-	{
-		if (AbilitySystemComponent)
-		{
-			if (const FGameplayAbilitySpec* Result = AbilitySystemComponent->FindAbilitySpecFromGEHandle(Handle))
-			{
-				OutSpec = *Result;
-				return true;
-			}
-		}
-		return false;
-	}
-
-	UFUNCTION(ScriptCallable)
 	static bool FindAbilitySpecFromClass(UAbilitySystemComponent* AbilitySystemComponent, const TSubclassOf<UGameplayAbility> InAbilityClass, FGameplayAbilitySpec& OutSpec)
 	{
 		if (AbilitySystemComponent)

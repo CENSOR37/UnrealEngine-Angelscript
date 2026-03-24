@@ -124,12 +124,6 @@ public:
 		return Spec.GetPeriod();
 	}
 
-	UFUNCTION(meta=(DeprecatedFunction, DeprecationMessage="This no longer applies, use UChanceToApplyGameplayEffectComponent instead."), BlueprintPure, Category = "Gameplay Effect Spec")
-	static float GetChanceToApplyToTarget(const FGameplayEffectSpec& Spec)
-	{
-		return Spec.GetChanceToApplyToTarget();
-	}
-
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
 	static FGameplayEffectContextHandle GetContext(const FGameplayEffectSpec& Spec)
 	{
@@ -173,9 +167,9 @@ public:
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec")
-	static float GetModifierMagnitude(const FGameplayEffectSpec& Spec, int32 ModifierIdx, bool bFactorInStackCount)
+	static float GetModifierMagnitude(const FGameplayEffectSpec& Spec, int32 ModifierIdx)
 	{
-		return Spec.GetModifierMagnitude(ModifierIdx, bFactorInStackCount);
+		return Spec.GetModifierMagnitude(ModifierIdx);
 	}
 	
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
@@ -241,7 +235,9 @@ public:
 	UFUNCTION(meta=(DeprecatedFunction, DeprecationMessage="This variable will be removed in favor of (immutable) GASpecs that live on GameplayEffectComponents (e.g. AbilitiesGameplayEffectComponent)."), BlueprintPure, Category = "Gameplay Effect Spec Properties")
 	static TArray<FGameplayAbilitySpecDef> GetGrantedAbilitySpecs(const FGameplayEffectSpec& Spec) 
 	{
-		return Spec.GrantedAbilitySpecs; 
+	PRAGMA_DISABLE_DEPRECATION_WARNINGS
+		return Spec.GrantedAbilitySpecs;
+	PRAGMA_ENABLE_DEPRECATION_WARNINGS
 	}
 
 	UFUNCTION(BlueprintCallable, Category = "Gameplay Effect Spec")
