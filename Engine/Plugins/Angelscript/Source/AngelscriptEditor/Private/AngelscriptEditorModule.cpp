@@ -31,6 +31,7 @@
 #include "Curves/CurveFloat.h"
 #include "Widgets/Docking/SDockTab.h"
 #include "Engine/DataAsset.h"
+#include "UObject/UObjectIterator.h"
 #include "ToolMenus.h"
 #include "ToolMenuSection.h"
 
