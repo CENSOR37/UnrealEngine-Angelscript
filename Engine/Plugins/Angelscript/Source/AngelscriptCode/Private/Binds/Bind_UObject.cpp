@@ -224,7 +224,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_UClass_Base((int32)FAngelscrip
 		return Class->GetDefaultObject();
 	});
 
-	UClass_.Method("bool IsChildOf(UClass Other) const", METHODPR_TRIVIAL(bool, UStruct, IsChildOf, (const UStruct*) const));
+	UClass_.Method("bool IsChildOf(const UClass Other) const", METHODPR_TRIVIAL(bool, UStruct, IsChildOf, (const UStruct*) const));
 	SCRIPT_BIND_DOCUMENTATION("Returns true if this class either is the same class, or is a child class of the other class.")
 
 	UClass_.Method("bool IsAbstract() const", [](UClass* Class)
