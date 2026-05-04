@@ -623,45 +623,55 @@ void FAngelscriptEditorModule::OpenVsCode(FString Parameters)
 		Params = FString::Printf(TEXT("\"%s\" %s"), *ScriptPath, *Params);
 	}
 
-#if PLATFORM_WINDOWS
+#if PLATFORM_WINDOWS || PLATFORM_MAC
 	static bool bSearchedForVsCode = false;
 	static FString VsCodeLocation;
 
 	if (!bSearchedForVsCode)
 	{
 		bSearchedForVsCode = true;
-
-		FString IDEPath;
-		if (!FWindowsPlatformMisc::QueryRegKey(HKEY_CURRENT_USER, TEXT("SOFTWARE\\Classes\\Applications\\Code.exe\\shell\\open\\command\\"), TEXT(""), IDEPath))
-			FWindowsPlatformMisc::QueryRegKey(HKEY_LOCAL_MACHINE, TEXT("SOFTWARE\\Classes\\Applications\\Code.exe\\shell\\open\\command\\"), TEXT(""), IDEPath);
-
-		FString PatternString(TEXT("\"(.*)\" \".*\""));
-		FRegexPattern Pattern(PatternString);
-		FRegexMatcher Matcher(Pattern, IDEPath);
-		if (Matcher.FindNext())
-		{
-			FString URL = Matcher.GetCaptureGroup(1);
-			if (FPaths::FileExists(URL))
-			{
-				VsCodeLocation = URL;
-			}
-		}
+		SearchForVsCode(VsCodeLocation);
 	}
-
+	
 	if (!VsCodeLocation.IsEmpty())
 	{
 		uint32 ProcessID;
 		FPlatformProcess::CreateProc(*VsCodeLocation, *Params, true, false, false, &ProcessID, 0, nullptr, nullptr, nullptr);
 	}
-#elif PLATFORM_MAC
-	FString Cmd = FString::Printf(TEXT("open -a \"Visual Studio Code\" %s"), *Params);
-	auto CmdStringCast = StringCast<ANSICHAR>(*Cmd);
-	const char* CmdCharArray = CmdStringCast.Get();
-	system(CmdCharArray);
 #else
 	FPlatformMisc::OsExecute(nullptr, TEXT("code"), *Params);
 #endif
 }
+
+#if PLATFORM_WINDOWS
+void FAngelscriptEditorModule::SearchForVsCode(FString& VsCodeLocation)
+{
+	FString IDEPath;
+	if (!FWindowsPlatformMisc::QueryRegKey(HKEY_CURRENT_USER, TEXT("SOFTWARE\\Classes\\Applications\\Code.exe\\shell\\open\\command\\"), TEXT(""), IDEPath))
+		FWindowsPlatformMisc::QueryRegKey(HKEY_LOCAL_MACHINE, TEXT("SOFTWARE\\Classes\\Applications\\Code.exe\\shell\\open\\command\\"), TEXT(""), IDEPath);
+
+	FString PatternString(TEXT("\"(.*)\" \".*\""));
+	FRegexPattern Pattern(PatternString);
+	FRegexMatcher Matcher(Pattern, IDEPath);
+	if (Matcher.FindNext())
+	{
+		FString URL = Matcher.GetCaptureGroup(1);
+		if (FPaths::FileExists(URL))
+		{
+			VsCodeLocation = URL;
+		}
+	}
+}
+#elif PLATFORM_MAC
+void FAngelscriptEditorModule::SearchForVsCode(FString& VsCodeLocation)
+{
+	NSURL* AppURL = [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:@"com.microsoft.VSCode"];
+	if (AppURL != nullptr)
+	{
+		VsCodeLocation = FString([AppURL path]);
+	}
+}
+#endif
 
 void FAngelscriptEditorModule::ShowAssetListPopup(const TArray<FString>& AssetPaths, UASClass* BaseClass)
 {

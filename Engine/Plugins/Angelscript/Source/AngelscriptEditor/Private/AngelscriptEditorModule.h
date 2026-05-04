@@ -14,6 +14,10 @@ public:
 	static void OpenVsCode(FString Parameters);
 
 private:
+#if PLATFORM_WINDOWS || PLATFORM_MAC	
+	static void SearchForVsCode(FString& VsCodeLocation);
+#endif
+	
 	void ReloadTags();
 	void RegisterToolsMenuEntries();
 };
