@@ -12,6 +12,7 @@
 #include "Engine/Engine.h"
 #include "Engine/GameInstance.h"
 #include "Engine/GameViewportClient.h"
+#include "Framework/Application/SlateApplication.h"
 #include "GameMapsSettings.h"
 #include "GenericPlatform/GenericPlatformMath.h"
 #include "HAL/Platform.h"
@@ -293,13 +294,23 @@ void RunOneUnitTest(FAngelscriptTest& T)
 	FWorldContext* WorldContext = GameInstance->GetWorldContext();
 	ConfigureUnitTestWorld(World);
 
-	UGameViewportClient* TestViewport = NewObject<UGameViewportClient>(GEngine);
-	TestViewport->Init(*WorldContext, GameInstance, /*bCreateNewAudioDevice*/false);
+	// Skip the GameViewport+SOverlay test setup when Slate isn't running. The
+	// AngelscriptTest commandlet (-run=AngelscriptTest) goes through the
+	// commandlet path in LaunchEngineLoop, so FSlateApplication is never
+	// created. Without this guard, NewObject<UGameViewportClient> hits
+	// FSlateApplication::Get() in the ctor, Init() touches Slate again, and
+	// SNew(SOverlay) requires Slate to be up - all of which crash per-test
+	// world setup in commandlet mode.
+	if (FSlateApplication::IsInitialized())
+	{
+		UGameViewportClient* TestViewport = NewObject<UGameViewportClient>(GEngine);
+		TestViewport->Init(*WorldContext, GameInstance, /*bCreateNewAudioDevice*/false);
 
-	TSharedRef<SOverlay> TestOverlay = SNew(SOverlay);
-	TestViewport->SetViewportOverlayWidget(nullptr, TestOverlay);
-	TestViewport->Viewport = new FDummyViewport(TestViewport);
-	WorldContext->GameViewport = TestViewport;
+		TSharedRef<SOverlay> TestOverlay = SNew(SOverlay);
+		TestViewport->SetViewportOverlayWidget(nullptr, TestOverlay);
+		TestViewport->Viewport = new FDummyViewport(TestViewport);
+		WorldContext->GameViewport = TestViewport;
+	}
 
 	FAngelscriptState State;
 	ConfigureAngelscriptForTest(State);
