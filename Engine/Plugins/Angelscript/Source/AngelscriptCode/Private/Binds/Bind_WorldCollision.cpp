@@ -92,6 +92,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTraceDatum_Early(FAngelscript
 	FBindFlags Flags;
 	auto FTraceDatum_ = FAngelscriptBinds::ValueClass<FTraceDatum>("FTraceDatum", Flags);
 	FAngelscriptType::Register(MakeShared<FTraceDatumType>());
+
+	FTraceDatum_.Constructor("void f()", [](FTraceDatum* Address)
+	{
+		new(Address) FTraceDatum();
+	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTraceDatum_, "FTraceDatum");
 });
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTraceDatum_Late(FAngelscriptBinds::EOrder::Late, []
@@ -128,6 +135,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FOverlapDatum_Early(FAngelscri
 	FBindFlags Flags;
 	auto FOverlapDatum_ = FAngelscriptBinds::ValueClass<FOverlapDatum>("FOverlapDatum", Flags);
 	FAngelscriptType::Register(MakeShared<FOverlapDatumType>());
+
+	FOverlapDatum_.Constructor("void f()", [](FOverlapDatum* Address)
+	{
+		new(Address) FOverlapDatum();
+	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FOverlapDatum_, "FOverlapDatum");
 });
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FOverlapDatum_Late(FAngelscriptBinds::EOrder::Late, []
