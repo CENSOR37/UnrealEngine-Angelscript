@@ -3397,10 +3397,29 @@ void FAngelscriptPreprocessor::ParseIntoChunks(FFile& File)
 							// Check if we are allowed to specify these ifdefs
 							for (int i = ClassIfDefs.Num(), Count = IfDefStack.Num(); i < Count; ++i)
 							{
+								const bool bIsNegated = (IfDefStack[i].Condition.Len() != 0 && IfDefStack[i].Condition[0] == '!');
 								const bool bIsEditorData = IfDefStack[i].Condition == TEXT("EDITOR") || IfDefStack[i].Condition == TEXT("EDITORONLY_DATA");
-								const bool bIsPreprocessorFlag = PreprocessorFlagsFromIni.Contains(IfDefStack[i].Condition) || !PreprocessorFlags.Contains(IfDefStack[i].Condition);
 
-								if (!bIsEditorData && !bIsPreprocessorFlag)
+								// If this is a flag that's configured as a constant regardless of build configuration, we allow it to affect reflection,
+								// since there is no chance of it breaking cooked content compatibility.
+								bool bIsConstantConfigFlag = false;
+								if (bIsNegated)
+								{
+									FString BaseFlagName = IfDefStack[i].Condition.Mid(1);
+									if (PreprocessorFlagsFromIni.Contains(BaseFlagName))
+										bIsConstantConfigFlag = true;
+									else if (!PreprocessorFlags.Contains(BaseFlagName))
+										bIsConstantConfigFlag = true;
+								}
+								else
+								{
+									if (PreprocessorFlagsFromIni.Contains(IfDefStack[i].Condition))
+										bIsConstantConfigFlag = true;
+									else if (!PreprocessorFlags.Contains(IfDefStack[i].Condition))
+										bIsConstantConfigFlag = true;
+								}
+
+								if (!bIsEditorData && !bIsConstantConfigFlag)
 								{
 									// Invalid condition
 									LineError(File, LineNumber, TEXT("Cannot put a UPROPERTY or UFUNCTION inside preprocessor conditions other than EDITOR or flags declared in project settings."));
