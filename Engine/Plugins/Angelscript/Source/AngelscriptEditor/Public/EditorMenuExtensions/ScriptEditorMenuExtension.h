@@ -78,9 +78,21 @@ public:
 	UPROPERTY(EditDefaultsOnly, Category = "Menu Extension")
 	bool bAddSeparatorAfterOptions = false;
 
+	/**
+	 * Whether the extension should be active and extend the targeted menu.
+	 * This is called every time the extended menu is generated.
+	 */
 	UFUNCTION(BlueprintNativeEvent)
 	bool ShouldExtend() const;
 	bool ShouldExtend_Implementation() const { return true; }
+
+	/**
+	 * Whether to register the extension to the extended menu for evaluation.
+	 * This is called at startup and when changing maps in the editor, before menus are generated.
+	 */
+	UFUNCTION(BlueprintNativeEvent)
+	bool ShouldRegisterExtension() const;
+	bool ShouldRegisterExtension_Implementation() const { return true; }
 
 	/**
 	 * If the extender is part of a ToolMenu, retrieve part of that tool menu's context.
@@ -90,6 +102,7 @@ public:
 	UObject* GetToolMenuContext(TSubclassOf<UObject> ContextClass) const;
 
 	static void InitializeExtensions();
+	static void RefreshExtensionRegistration();
 
 protected:
 
@@ -117,7 +130,7 @@ private:
 		FName SectionName;
 	};
 
-	static TArray<FRegisteredExtender> RegisteredExtensions;
+	static TMap<class UASClass*, FRegisteredExtender> RegisteredExtensions;
 	mutable const struct FToolMenuContext* ActiveToolMenuContext = nullptr;
 
 	TSharedRef<class FExtender> Extend(const TSharedRef<FUICommandList> CommandList, FExtenderSelection Selection) const;
@@ -134,5 +147,8 @@ private:
 
 	static void UnregisterExtensions();
 	static void RegisterExtensions();
+
+	static void RegisterExtension(UASClass* Class);
+	static void UnregisterExtension(FRegisteredExtender& Extension);
 
 };
