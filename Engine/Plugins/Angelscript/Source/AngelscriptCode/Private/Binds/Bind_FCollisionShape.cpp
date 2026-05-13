@@ -27,6 +27,11 @@ struct FCollisionShapeType : TAngelscriptCppType<FCollisionShape>
 		OutCppForm.CppType = GetAngelscriptTypeName();
 		return true;
 	}
+
+	bool NeverRequiresGC(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return true;
+	}
 };
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionShape_Early(FAngelscriptBinds::EOrder::Early, []
