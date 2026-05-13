@@ -19,14 +19,14 @@ class UAccessSpecifierExample
 
 	// From there, you can add a list of classes that should also be granted access
 	// on top of the private or protected access.
-	access InternalWithCapability = private, UAccessSpecifierComponent, APlayerController;
+	access InternalWithSomeAccess = private, UAccessSpecifierComponent, APlayerController;
 
 	// This can be accessed as private, or by etiher of the two classes specified above
-	access:InternalWithCapability
+	access:InternalWithSomeAccess
 	float AccessibleFloatValue = 1.0;
 
 	// Functions can also use access specifiers
-	access:InternalWithCapability
+	access:InternalWithSomeAccess
 	void AccessibleMethod()
 	{
 	}
@@ -41,11 +41,11 @@ class UAccessSpecifierExample
 	// readonly:
 	//  The class can only read properties or call const methods, not do anything that can modify it.
 	//
-	access SpecifierCapabilityCanOnlyRead = private, UAccessSpecifierComponent (readonly);
+	access SpecifierComponentCanOnlyRead = private, UAccessSpecifierComponent (readonly);
 
-	// This can be read from UAccessSpecifierCapability, but not changed
-	access:SpecifierCapabilityCanOnlyRead
-	float CapabilityReadOnlyValue = 0.0;
+	// This can be read from UAccessSpecifierComponent, but not changed
+	access:SpecifierComponentCanOnlyRead
+	float ComponentReadOnlyValue = 0.0;
 
 
 
@@ -53,7 +53,7 @@ class UAccessSpecifierExample
 	// With the `inherited` modifier, you can give all child classes of the specified class the same access.
 	access ReadableInAnySceneComponent = private, USceneComponent (inherited, readonly);
 
-	// This value is private, but can be read (not written) from capabilities only
+	// This value is private, but can be read (not written) from scene components only
 	access:ReadableInAnySceneComponent
 	float CanBeReadBySceneComponents = 10.0;
 

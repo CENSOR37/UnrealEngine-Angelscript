@@ -18,7 +18,7 @@ class AExampleTimerActor : AActor
         FTimerHandle SecondTimer = System::SetTimer(this, n"FunctionCalledBySecondTimer", 3.0, bLooping=false);
 
         // This branch toggles whether the timer is paused
-        if (System::IsTimerPausedHandle(SecondTimer)) // Will always return true here
+        if (System::IsTimerPausedHandle(SecondTimer))
         {
             System::PauseTimerHandle(SecondTimer);
         }
