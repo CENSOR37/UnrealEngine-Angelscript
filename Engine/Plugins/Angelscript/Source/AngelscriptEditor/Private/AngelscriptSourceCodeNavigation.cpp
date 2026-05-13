@@ -121,13 +121,13 @@ public:
 		auto* ASClass = Cast<const UASClass>(Struct);
 		if (ASClass != nullptr)
 		{
-			return FAngelscriptManager::Get().GetClass(ASClass->GetPrefixCPP() + ASClass->GetName(), OutModule);
+			return FAngelscriptManager::Get().GetClass(ASClass->AngelscriptTypename, OutModule);
 		}
 
 		auto* ASStruct = Cast<const UASStruct>(Struct);
 		if (ASStruct != nullptr)
 		{
-			return FAngelscriptManager::Get().GetClass(ASStruct->GetPrefixCPP() + ASStruct->GetName(), OutModule);
+			return FAngelscriptManager::Get().GetClass(ASStruct->AngelscriptTypename, OutModule);
 		}
 
 		return nullptr;

@@ -2543,7 +2543,6 @@ void FAngelscriptClassGenerator::CreateFullReloadClass(FModuleData& ModuleData, 
 	auto ModuleDesc = ModuleData.NewModule;
 
 	FString ClassName = ClassDesc->ClassName;
-
 	FString UnrealName = GetUnrealName(false, ClassName);
 
 	// Check if we're replacing a class
@@ -2565,6 +2564,10 @@ void FAngelscriptClassGenerator::CreateFullReloadClass(FModuleData& ModuleData, 
 	asITypeInfo* ScriptType = ClassDesc->ScriptType;
 	if (ScriptType != nullptr)
 		ScriptType->SetUserData(NewClass);
+
+#if WITH_EDITOR
+	NewClass->AngelscriptTypename = ClassName;
+#endif
 
 	ClassDesc->Class = NewClass;
 	ClassData.ReplacedClass = ReplacedClass;
@@ -2592,7 +2595,6 @@ void FAngelscriptClassGenerator::CreateFullReloadStruct(FModuleData& ModuleData,
 	auto ModuleDesc = ModuleData.NewModule;
 
 	FString ClassName = ClassDesc->ClassName;
-
 	FString UnrealName = GetUnrealName(true, ClassName);
 
 	// Check if we're replacing a struct
@@ -2623,6 +2625,7 @@ void FAngelscriptClassGenerator::CreateFullReloadStruct(FModuleData& ModuleData,
 
 #if WITH_EDITOR
 	NewStruct->SetMetaData(NAME_DisplayName, *DisplayString);
+	NewStruct->AngelscriptTypename = ClassName;
 
 	for (auto& Elem : ClassDesc->Meta)
 		NewStruct->SetMetaData(Elem.Key, *Elem.Value);

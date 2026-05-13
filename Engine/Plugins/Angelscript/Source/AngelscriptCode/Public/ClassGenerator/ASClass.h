@@ -23,6 +23,10 @@ public:
 	class asIScriptFunction* DefaultsFunction;
 	UClass* ComposeOntoClass = nullptr;
 
+#if WITH_EDITOR
+	FString AngelscriptTypename;
+#endif
+
 	struct FDefaultComponent
 	{
 		UClass* ComponentClass;

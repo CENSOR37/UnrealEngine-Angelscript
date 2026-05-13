@@ -15,6 +15,10 @@ public:
 	class asITypeInfo* ScriptType = nullptr;
 	FGuid Guid;
 
+#if WITH_EDITOR
+	FString AngelscriptTypename;
+#endif
+
 	bool IsNameStableForNetworking() const override { return true; }
 
         UScriptStruct * GetNewestVersion() override
