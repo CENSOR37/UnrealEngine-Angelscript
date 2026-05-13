@@ -99,6 +99,16 @@ struct FBaseSoftReferenceType : public TAngelscriptCppType<FSoftObjectPtr>
 	{
 		FSoftObjectPtr& SoftPtr = Usage.ResolvePrimitive<FSoftObjectPtr>(Address);
 
+		if (SoftPtr.IsNull())
+		{
+			Value.Value = TEXT("{ nullptr }");
+			Value.Type = Usage.GetAngelscriptDeclaration();
+			Value.Usage = Usage;
+			Value.Address = Address;
+			Value.bHasMembers = false;
+			return true;
+		}
+
 		UObject* Object = SoftPtr.Get();
 		if (Object == nullptr)
 		{
