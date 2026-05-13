@@ -89,6 +89,7 @@ public:
 
 	virtual bool IsSafeForRootSet() const override { return true; }
 
+#if WITH_EDITOR
 	UFUNCTION(ScriptCallable, Category = "Angelscript")
 	FString GetSourceFilePath() const;
 
@@ -97,6 +98,7 @@ public:
 
 	UFUNCTION(ScriptCallable, Category = "Angelscript")
 	bool IsDeveloperOnly() const;
+#endif
 
 	static UObject* GetDefaultConstructorOuter();
 	static void* AllocScriptObject(class asITypeInfo* ScriptType, size_t Size);
@@ -190,9 +192,11 @@ public:
 	asJITFunction_ParmsEntry JitFunction_ParmsEntry = nullptr;
 	asJITFunction_Raw JitFunction_Raw = nullptr;
 
+#if WITH_EDITOR
 	FString GetSourceFilePath() const;
 	FString GetRelativeSourceFilePath() const;
 	int GetSourceLineNumber() const;
+#endif
 
 	void FinalizeArguments();
 
@@ -210,7 +214,7 @@ public:
 	static UASFunction* AllocateFunctionFor(UClass* InClass, FName ObjectName, TSharedPtr<FAngelscriptFunctionDesc> FunctionDesc);
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_NotThreadSafe : public UASFunction
 {
 	GENERATED_BODY()
@@ -219,7 +223,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_NoParams : public UASFunction
 {
 	GENERATED_BODY()
@@ -228,7 +232,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_DWordArg : public UASFunction
 {
 	GENERATED_BODY()
@@ -237,7 +241,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_QWordArg : public UASFunction
 {
 	GENERATED_BODY()
@@ -246,7 +250,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_FloatArg : public UASFunction
 {
 	GENERATED_BODY()
@@ -255,7 +259,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_FloatExtendedToDoubleArg : public UASFunction
 {
 	GENERATED_BODY()
@@ -264,7 +268,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_FloatExtendedToDoubleReturn : public UASFunction
 {
 	GENERATED_BODY()
@@ -273,7 +277,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_DoubleArg : public UASFunction
 {
 	GENERATED_BODY()
@@ -282,7 +286,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_ByteArg : public UASFunction
 {
 	GENERATED_BODY()
@@ -291,7 +295,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_ReferenceArg : public UASFunction
 {
 	GENERATED_BODY()
@@ -300,7 +304,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_ObjectReturn : public UASFunction
 {
 	GENERATED_BODY()
@@ -309,7 +313,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_DWordReturn : public UASFunction
 {
 	GENERATED_BODY()
@@ -318,7 +322,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_FloatReturn : public UASFunction
 {
 	GENERATED_BODY()
@@ -327,7 +331,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_DoubleReturn : public UASFunction
 {
 	GENERATED_BODY()
@@ -336,7 +340,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_ByteReturn : public UASFunction
 {
 	GENERATED_BODY()
@@ -345,7 +349,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -354,7 +358,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_NotThreadSafe_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -363,7 +367,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_NoParams_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -372,7 +376,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_DWordArg_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -381,7 +385,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_QWordArg_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -390,7 +394,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_FloatArg_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -399,7 +403,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_FloatExtendedToDoubleArg_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -408,7 +412,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_FloatExtendedToDoubleReturn_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -417,7 +421,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_DoubleArg_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -426,7 +430,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_ByteArg_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -435,7 +439,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_ReferenceArg_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -444,7 +448,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_ObjectReturn_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -453,7 +457,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_DWordReturn_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -462,7 +466,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_FloatReturn_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -471,7 +475,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_DoubleReturn_JIT : public UASFunction
 {
 	GENERATED_BODY()
@@ -480,7 +484,7 @@ public:
 	virtual void RuntimeCallEvent(UObject* Object, void* Parms) override;
 };
 
-UCLASS()
+UCLASS(NotBlueprintType)
 class ANGELSCRIPTCODE_API UASFunction_ByteReturn_JIT : public UASFunction
 {
 	GENERATED_BODY()

@@ -1456,6 +1456,7 @@ void UASClass::OnPostInitializeComponents(AActor* Actor)
 	}
 }
 
+#if WITH_EDITOR
 FString UASClass::GetSourceFilePath() const
 {
 	if (ScriptTypePtr == nullptr)
@@ -1533,6 +1534,7 @@ int UASFunction::GetSourceLineNumber() const
 
 	return scriptData->declaredAt & 0xFFFFF;
 }
+#endif
 
 uint8 UASFunction::OptimizedCall_ByteReturn(UObject* Object)
 {
