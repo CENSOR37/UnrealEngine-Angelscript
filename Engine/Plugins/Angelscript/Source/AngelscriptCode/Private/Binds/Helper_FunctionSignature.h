@@ -451,9 +451,9 @@ struct FAngelscriptFunctionSignature
 
 		if (Function->HasAnyFunctionFlags(FUNC_Static))
 		{
-			extern ANGELSCRIPTCODE_API bool IsEditorOnlyClass(UClass* Class);
+			extern ANGELSCRIPTCODE_API bool IsEditorOnlyStruct(UStruct* Struct);
 			UClass* Class = Function->GetOuterUClass();
-			if (Class != nullptr && IsEditorOnlyClass(Class))
+			if (Class != nullptr && IsEditorOnlyStruct(Class))
 				return true;
 		}
 

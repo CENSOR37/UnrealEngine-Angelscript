@@ -625,7 +625,7 @@ struct FUObjectType : TAngelscriptPODType<UObject*>
 };
 
 #if WITH_EDITOR
-ANGELSCRIPTCODE_API bool IsEditorOnlyClass(UClass* Class);
+ANGELSCRIPTCODE_API bool IsEditorOnlyStruct(UStruct* Struct);
 ANGELSCRIPTCODE_API bool ShouldDisallowInstantiation(UClass* Class);
 #endif
 
@@ -649,7 +649,7 @@ static void BindUClass(UClass* Class, const FString& TypeName)
 		if (Tooltip.Len() != 0)
 			FAngelscriptDocs::AddUnrealDocumentationForType(TypeInfo->GetTypeId(), Tooltip);
 
-		if (IsEditorOnlyClass(Class))
+		if (IsEditorOnlyStruct(Class))
 			TypeInfo->flags |= asOBJ_EDITOR_ONLY;
 
 		if (ShouldDisallowInstantiation(Class))
@@ -918,30 +918,29 @@ extern void BindBlueprintCallable(TSharedRef<FAngelscriptType> InType, UFunction
  */
 
 #if WITH_EDITOR
-bool IsEditorOnlyClass(UClass* Class)
+bool IsEditorOnlyStruct(UStruct* Struct)
 {
-	static TMap<UClass*, bool> CachedEditorClasses;
-	bool* CachedValue = CachedEditorClasses.Find(Class);
-	if (CachedValue != nullptr)
+	static TMap<UStruct*, bool> CachedEditorStructs;
+	if (const bool* CachedValue = CachedEditorStructs.Find(Struct))
 		return *CachedValue;
 
 	bool bIsEditor = false;
 
-	// Check if the class lives in an editor-only module package
-	if (Class->GetOutermost()->HasAnyPackageFlags(PKG_EditorOnly | PKG_UncookedOnly))
+	// Check if the struct lives in an editor-only module package
+	if (Struct->GetOutermost()->HasAnyPackageFlags(PKG_EditorOnly | PKG_UncookedOnly))
 	{
 		bIsEditor = true;
 	}
 
-	// Check if the class is in a package that's specifically marked editor only by the game
-	if (!bIsEditor && FAngelscriptManager::Get().ConfigSettings->AdditionalEditorOnlyScriptPackageNames.Contains(Class->GetOutermost()->GetFName()))
+	// Check if the struct is in a package that's specifically marked editor only by the game
+	if (!bIsEditor && FAngelscriptManager::Get().ConfigSettings->AdditionalEditorOnlyScriptPackageNames.Contains(Struct->GetOutermost()->GetFName()))
 	{
 		bIsEditor = true;
 	}
 
-	// See if we can find the module that this class is in
+	// See if we can find the module that this struct is in
 	FString ClassHeaderPath;
-	if (!bIsEditor && FSourceCodeNavigation::FindClassHeaderPath(Class, ClassHeaderPath))
+	if (!bIsEditor && FSourceCodeNavigation::FindClassHeaderPath(Struct, ClassHeaderPath))
 	{
 		if (ClassHeaderPath.Contains(TEXT("/Source/Editor/"))
 			|| ClassHeaderPath.Contains(TEXT("\\Source\\Editor\\"))
@@ -955,10 +954,10 @@ bool IsEditorOnlyClass(UClass* Class)
 		}
 	}
 
-	if (!bIsEditor && Class->GetSuperClass() != nullptr)
-		bIsEditor = IsEditorOnlyClass(Class->GetSuperClass());
+	if (!bIsEditor && Struct->GetSuperStruct() != nullptr)
+		bIsEditor = IsEditorOnlyStruct(Struct->GetSuperStruct());
 
-	CachedEditorClasses.Add(Class, bIsEditor);
+	CachedEditorStructs.Add(Struct, bIsEditor);
 	return bIsEditor;
 }
 
@@ -996,7 +995,7 @@ bool ShouldBindEngineType(UClass* Class)
 	// Don't bind classes in editor modules in simulate-cooked mode
 	if (!FAngelscriptManager::bUseEditorScripts)
 	{
-		if (IsEditorOnlyClass(Class))
+		if (IsEditorOnlyStruct(Class))
 			return false;
 	}
 #endif

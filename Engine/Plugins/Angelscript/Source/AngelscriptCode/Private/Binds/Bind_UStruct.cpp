@@ -24,6 +24,10 @@
 #include "ClassGenerator/ASStruct.h"
 #include "Helper_CppType.h"
 
+#if WITH_EDITOR
+extern ANGELSCRIPTCODE_API bool IsEditorOnlyStruct(UStruct* Struct);
+#endif
+
 static const FName NAME_Struct_Tooltip("ToolTip");
 static const FName NAME_Struct_MetaDebuggable("ScriptDebuggable");
 
@@ -883,6 +887,15 @@ static void BindStructType(const FString& TypeName, UScriptStruct* Struct, FBind
 	Type->ScriptTypeInfo->SetUserData(Struct);
 	FAngelscriptType::Register(Type);
 
+	// Tell the angelscript type what UStruct is associated with it
+	auto* TypeInfo = (asCTypeInfo*)Type->ScriptTypeInfo;
+	if (TypeInfo != nullptr)
+	{
+#if WITH_EDITOR
+		if (IsEditorOnlyStruct(Struct))
+			TypeInfo->flags |= asOBJ_EDITOR_ONLY;
+#endif
+	}
 }
 
 void BindStaticStruct(const FString& TypeName, UScriptStruct* Struct)
@@ -1157,7 +1170,16 @@ bool ShouldBindEngineType(UScriptStruct* Struct)
 		if (!(Struct->StructFlags & STRUCT_Native))
 			return false;
 	}
-	
+
+#if WITH_EDITOR
+	// Don't bind structs in editor modules in simulate-cooked mode
+	if (!FAngelscriptManager::bUseEditorScripts)
+	{
+		if (IsEditorOnlyStruct(Struct))
+			return false;
+	}
+#endif
+
 	// Force binds always gets bound
 	if (Struct->HasMetaData(NAME_Meta_ForceAngelscriptBind))
 		return true;
