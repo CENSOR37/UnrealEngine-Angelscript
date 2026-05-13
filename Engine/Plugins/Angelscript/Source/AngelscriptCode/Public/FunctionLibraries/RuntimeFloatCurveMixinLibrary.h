@@ -13,7 +13,7 @@ struct FCurveKeyHandle
 	FKeyHandle KeyHandle;
 };
 
-UCLASS(meta = (ScriptMixin = "FRuntimeFloatCurve UCurveFloat"))
+UCLASS(meta = (ScriptMixin = "FRuntimeFloatCurve"))
 class ANGELSCRIPTCODE_API URuntimeFloatCurveMixinLibrary  : public UObject
 {
 	GENERATED_BODY()
@@ -80,6 +80,210 @@ public:
 		Target.EditorCurveData.AddKey(InTime, InValue);
 	}
 
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static void AutoSetTangents(FRuntimeFloatCurve& Target)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		Curve->AutoSetTangents();
+	}
+	
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static void SetDefaultValue(FRuntimeFloatCurve& Target, float DefaultValue)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		Curve->SetDefaultValue(DefaultValue);
+	}
+	
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static void SetPreInfinityExtrap(FRuntimeFloatCurve& Target, ERichCurveExtrapolation Extrapolation)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		Curve->PreInfinityExtrap = Extrapolation;
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static void SetKeyInterpMode(FRuntimeFloatCurve& Target, FCurveKeyHandle KeyHandle, ERichCurveInterpMode NewInterpMode, bool bAutoSetTangents)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		Curve->SetKeyInterpMode(KeyHandle.KeyHandle, NewInterpMode, bAutoSetTangents);
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static void SetKeyTangentMode(FRuntimeFloatCurve& Target, FCurveKeyHandle KeyHandle, ERichCurveTangentMode NewTangentMode, bool bAutoSetTangents = true)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		Curve->SetKeyTangentMode(KeyHandle.KeyHandle, NewTangentMode, bAutoSetTangents);
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static void SetKeyTangentWeightMode(FRuntimeFloatCurve& Target, FCurveKeyHandle KeyHandle, ERichCurveTangentWeightMode NewTangentWeightMode, bool bAutoSetTangents = true)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		Curve->SetKeyTangentWeightMode(KeyHandle.KeyHandle, NewTangentWeightMode, bAutoSetTangents);
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static void SetKeyUserTangents(FRuntimeFloatCurve& Target, FCurveKeyHandle KeyHandle, float ArriveTangent, float LeaveTangent)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		if (!Curve->IsKeyHandleValid(KeyHandle.KeyHandle))
+			return;
+		
+		FRichCurveKey& Key = Curve->GetKey(KeyHandle.KeyHandle);
+		Key.ArriveTangent = ArriveTangent;
+		Key.LeaveTangent = LeaveTangent;
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static void SetKeyUserTangentWeights(FRuntimeFloatCurve& Target, FCurveKeyHandle KeyHandle, float ArriveTangentWeight, float LeaveTangentWeight)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		if (!Curve->IsKeyHandleValid(KeyHandle.KeyHandle))
+			return;
+		
+		FRichCurveKey& Key = Curve->GetKey(KeyHandle.KeyHandle);
+		Key.ArriveTangentWeight = ArriveTangentWeight;
+		Key.LeaveTangentWeight = LeaveTangentWeight;
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static FCurveKeyHandle AddConstantKey(FRuntimeFloatCurve& Target, float InTime, float InValue)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
+		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Constant, false);
+		return FCurveKeyHandle{Handle};
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static FCurveKeyHandle AddLinearKey(FRuntimeFloatCurve& Target, float InTime, float InValue)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
+		return FCurveKeyHandle{Handle};
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static FCurveKeyHandle AddAutoKey(FRuntimeFloatCurve& Target, float InTime, float InValue)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
+		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
+		Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_Auto, false);
+		return FCurveKeyHandle{Handle};
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static FCurveKeyHandle AddSmartAutoKey(FRuntimeFloatCurve& Target, float InTime, float InValue)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
+		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
+		Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_SmartAuto, false);
+		return FCurveKeyHandle{Handle};
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static FCurveKeyHandle AddKeyTangent(FRuntimeFloatCurve& Target, float InTime, float InValue, float Tangent)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
+		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
+		Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_User, false);
+
+		FRichCurveKey& Key = Curve->GetKey(Handle);
+		Key.ArriveTangent = Tangent;
+		Key.LeaveTangent = Tangent;
+
+		return FCurveKeyHandle{Handle};
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static FCurveKeyHandle AddKeyBrokenTangent(FRuntimeFloatCurve& Target, float InTime, float InValue, float ArriveTangent, float LeaveTangent)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
+		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
+		Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_Break, false);
+
+		FRichCurveKey& Key = Curve->GetKey(Handle);
+		Key.ArriveTangent = ArriveTangent;
+		Key.LeaveTangent = LeaveTangent;
+
+		return FCurveKeyHandle{Handle};
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static FCurveKeyHandle AddKeyWeightedArriveTangent(FRuntimeFloatCurve& Target, float InTime, float InValue, bool bBrokenTangent, float ArriveTangent, float LeaveTangent, float ArriveTangentWeight, float LeaveTangentWeight)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
+		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
+		if (bBrokenTangent)
+			Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_Break, false);
+		else
+			Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_User, false);
+
+		FRichCurveKey& Key = Curve->GetKey(Handle);
+		Key.ArriveTangent = ArriveTangent;
+		Key.ArriveTangentWeight = ArriveTangentWeight;
+		Key.LeaveTangent = LeaveTangent;
+		Key.LeaveTangentWeight = LeaveTangentWeight;
+		Key.TangentWeightMode = ERichCurveTangentWeightMode::RCTWM_WeightedArrive;
+
+		return FCurveKeyHandle{Handle};
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static FCurveKeyHandle AddKeyWeightedLeaveTangent(FRuntimeFloatCurve& Target, float InTime, float InValue, bool bBrokenTangent, float ArriveTangent, float LeaveTangent, float ArriveTangentWeight, float LeaveTangentWeight)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
+		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
+		if (bBrokenTangent)
+			Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_Break, false);
+		else
+			Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_User, false);
+
+		FRichCurveKey& Key = Curve->GetKey(Handle);
+		Key.ArriveTangent = ArriveTangent;
+		Key.ArriveTangentWeight = ArriveTangentWeight;
+		Key.LeaveTangent = LeaveTangent;
+		Key.LeaveTangentWeight = LeaveTangentWeight;
+		Key.TangentWeightMode = ERichCurveTangentWeightMode::RCTWM_WeightedLeave;
+
+		return FCurveKeyHandle{Handle};
+	}
+
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static FCurveKeyHandle AddKeyWeightedBothTangent(FRuntimeFloatCurve& Target, float InTime, float InValue, bool bBrokenTangent, float ArriveTangent, float LeaveTangent, float ArriveTangentWeight, float LeaveTangentWeight)
+	{
+		FRichCurve* Curve = Target.GetRichCurve();
+		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
+		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
+		if (bBrokenTangent)
+			Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_Break, false);
+		else
+			Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_User, false);
+
+		FRichCurveKey& Key = Curve->GetKey(Handle);
+		Key.ArriveTangent = ArriveTangent;
+		Key.ArriveTangentWeight = ArriveTangentWeight;
+		Key.LeaveTangent = LeaveTangent;
+		Key.LeaveTangentWeight = LeaveTangentWeight;
+		Key.TangentWeightMode = ERichCurveTangentWeightMode::RCTWM_WeightedBoth;
+
+		return FCurveKeyHandle{Handle};
+	}
+};
+
+UCLASS(meta = (ScriptMixin = "UCurveFloat"))
+class ANGELSCRIPTCODE_API UCurveFloatMixinLibrary  : public UObject
+{
+	GENERATED_BODY()
+	
+public:
+	
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static FCurveKeyHandle AddCurveKey(UCurveFloat* Curve, float InTime, float InValue)
 	{
