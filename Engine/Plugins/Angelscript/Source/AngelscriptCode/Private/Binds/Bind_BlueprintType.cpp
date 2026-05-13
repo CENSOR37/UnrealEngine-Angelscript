@@ -1005,35 +1005,16 @@ bool ShouldBindEngineType(UClass* Class)
 	if (Class->bIsScriptClass)
 		return false;
 
-	// BlueprintType always gets bound
 	if (Class->HasMetaData(NAME_NotInAngelscript))
 		return false;
+
+	// BlueprintType always gets bound
 	if (Class->GetBoolMetaData(NAME_BlueprintType))
 		return true;
 	if (Class->HasMetaData(NAME_NotBlueprintType))
 		return false;
 
-	// If the class has any BlueprintCallable functions, also bind it
-	UClass* CheckClass = Class;
-	bool bHasBlueprintCallable = false;
-	while (CheckClass != nullptr && !bHasBlueprintCallable)
-	{
-		auto& FuncMap = CheckClass->GetFunctionMap();
-		for (auto& Elem : FuncMap)
-		{
-			if (Elem.Value->HasAnyFunctionFlags(FUNC_BlueprintCallable | FUNC_BlueprintEvent))
-			{
-				bHasBlueprintCallable = true;
-				break;
-			}
-		}
-		CheckClass = CheckClass->GetSuperClass();
-	}
-
-	if (bHasBlueprintCallable)
-		return true;
-
-	return false;
+	return true;
 }
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_BlueprintType_Declarations(FAngelscriptBinds::EOrder::Early, []
