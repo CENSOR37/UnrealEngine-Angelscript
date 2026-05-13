@@ -402,6 +402,9 @@ bool FScriptEditorPrompts::ShowPromptToCallFunctionOnObjects(UFunction* Function
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_ScriptEditorPrompts(FAngelscriptBinds::EOrder::Late, []()
 {
+	if (!FAngelscriptManager::bUseEditorScripts)
+		return;
+
 	FAngelscriptBinds::FNamespace Namespace("EditorPrompt");
 
 	FAngelscriptBinds::BindGlobalFunction(
