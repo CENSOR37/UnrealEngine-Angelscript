@@ -1,5 +1,6 @@
 #include "AngelscriptBinds.h"
 #include "AngelscriptManager.h"
+#include "AngelscriptDocs.h"
 
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
@@ -27,6 +28,66 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetData(FAngelscriptBinds::E
 	{
 		return AssetData->IsInstanceOf(BaseClass, bResolveClass ? EResolveClass::Yes : EResolveClass::No);
 	});
+
+	FAssetData_.Method("bool IsBlueprintChildOf(const UClass BaseClass, bool bExactClass = false) const",
+	[](const FAssetData* AssetData, const UClass* BaseClass, bool bExactClass) -> bool
+	{
+		if (BaseClass == nullptr)
+			return false;
+		if (AssetData->IsAssetLoaded())
+		{
+			UBlueprint* Blueprint = Cast<UBlueprint>(AssetData->GetAsset());
+			if (Blueprint != nullptr && Blueprint->ParentClass != nullptr)
+			{
+				if (bExactClass)
+					return Blueprint->ParentClass == BaseClass;
+				else
+					return Blueprint->ParentClass->IsChildOf(BaseClass);
+			}
+			else
+			{
+				return false;
+			}
+		}
+		else
+		{
+			IAssetRegistry& AssetRegistry = GetAssetRegistry();
+
+			const FTopLevelAssetPath BaseClassAssetPath(BaseClass);
+			FString ParentClassName = AssetData->GetTagValueRef<FString>(FBlueprintTags::ParentClassPath);
+
+			TArray<FAssetData> ParentClassData;
+			while (!ParentClassName.IsEmpty())
+			{
+				UClass* LoadedClass = FindObject<UClass>(nullptr, *ParentClassName);
+				if (LoadedClass != nullptr)
+				{
+					if (bExactClass)
+						return LoadedClass == BaseClass;
+					else
+						return LoadedClass->IsChildOf(BaseClass);
+				}
+
+				const FTopLevelAssetPath ParentClassAssetPath(FPackageName::ExportTextPathToObjectPath(ParentClassName));
+				if (ParentClassAssetPath == BaseClassAssetPath)
+					return true;
+
+				if (bExactClass)
+					return false;
+
+				ParentClassData.Reset();
+				AssetRegistry.GetAssetsByPackageName(ParentClassAssetPath.GetPackageName(), ParentClassData, true);
+
+				if (ParentClassData.IsEmpty())
+					break;
+
+				ParentClassName = ParentClassData[0].GetTagValueRef<FString>(FBlueprintTags::ParentClassPath);
+			}
+
+			return false;
+		}
+	});
+	SCRIPT_BIND_DOCUMENTATION("Check whether this FAssetData represents a blueprint whose parent class inherits from the specified base class. If bExactClass is true, check if its parent class is exactly the given base class and not one of its children.");
 });
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetRegistry(FAngelscriptBinds::EOrder::Late, []
