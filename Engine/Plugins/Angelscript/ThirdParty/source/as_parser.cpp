@@ -871,7 +871,7 @@ asCScriptNode *asCParser::SuperficiallyParseExpression()
 			stack += "(";
 		else if( t.type == ttCloseParanthesis )
 		{
-			if( stack == "" )
+			if( stack.GetLength() == 0 )
 			{
 				// Expression has ended. This token is not part of expression
 				RewindTo(&t);
@@ -894,7 +894,7 @@ asCScriptNode *asCParser::SuperficiallyParseExpression()
 		}
 		else if( t.type == ttListSeparator )
 		{
-			if( stack == "" )
+			if( stack.GetLength() == 0 )
 			{
 				// Expression has ended. This token is not part of expression
 				RewindTo(&t);
@@ -905,7 +905,7 @@ asCScriptNode *asCParser::SuperficiallyParseExpression()
 			stack += "{";
 		else if( t.type == ttEndStatementBlock )
 		{
-			if( stack == "" || stack[stack.GetLength()-1] != '{' )
+			if( stack.GetLength() == 0 || stack[stack.GetLength()-1] != '{' )
 			{
 				// Wrong syntax
 				RewindTo(&t);
@@ -918,6 +918,34 @@ asCScriptNode *asCParser::SuperficiallyParseExpression()
 			{
 				// Group has ended
 				stack.SetLength(stack.GetLength()-1);
+			}
+		}
+		else if( t.type == ttLessThan )
+		{
+			bool bIsTopLevel = true;
+			for (int i = 0, Count = stack.GetLength(); i < Count; ++i)
+			{
+				if (stack[i] != '<')
+					bIsTopLevel = false;
+			}
+
+			if (bIsTopLevel)
+				stack += "<";
+		}
+		else if( t.type == ttGreaterThan )
+		{
+			if( stack.GetLength() > 0 && stack[stack.GetLength() - 1] == '<' )
+			{
+				// Group has ended
+				stack.SetLength(stack.GetLength()-1);
+			}
+		}
+		else if( t.type == ttBitShiftRight )
+		{
+			if( stack.GetLength() > 1 && stack[stack.GetLength() - 1] == '<' && stack[stack.GetLength() - 2] == '<' )
+			{
+				// Group has ended
+				stack.SetLength(stack.GetLength()-2);
 			}
 		}
 		else if( t.type == ttEndStatement )
