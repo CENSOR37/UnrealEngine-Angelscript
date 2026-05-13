@@ -370,6 +370,13 @@ struct FStaticJITContext
 	FString GetValueRegisterForUnsignedComparisonMaybeMaterialize();
 	FString GetValueRegisterForSignedComparisonMaybeMaterialize();
 
+	// * Comparisons
+	void PushNumericComparison(const FString& Left, const FString& Right);
+	void PopNumericComparison();
+
+	FString PendingNumericLeft;
+	FString PendingNumericRight;
+
 	// * Exception handling
 	void ExceptionCleanupAndReturn(bool bAfterCurrentOp, bool bSetNullptrException);
 

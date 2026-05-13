@@ -2820,8 +2820,18 @@ IMPL_BYTECODE_BEGIN(asBC_JZ)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		FString ValueRegister = Context.GetValueRegisterForUnsignedComparisonMaybeMaterialize();
-		Context.Line("if({0} == 0) {", ValueRegister);
+
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} == {1}) {", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.PopNumericComparison();
+		}
+		else
+		{
+			FString ValueRegister = Context.GetValueRegisterForUnsignedComparisonMaybeMaterialize();
+			Context.Line("if({0} == 0) {", ValueRegister);
+		}
+
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
@@ -2840,8 +2850,18 @@ IMPL_BYTECODE_BEGIN(asBC_JNZ)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		FString ValueRegister = Context.GetValueRegisterForUnsignedComparisonMaybeMaterialize();
-		Context.Line("if({0} != 0) {", ValueRegister);
+
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} != {1}) {", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.PopNumericComparison();
+		}
+		else
+		{
+			FString ValueRegister = Context.GetValueRegisterForUnsignedComparisonMaybeMaterialize();
+			Context.Line("if({0} != 0) {", ValueRegister);
+		}
+
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
@@ -2860,8 +2880,18 @@ IMPL_BYTECODE_BEGIN(asBC_JS)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
-		Context.Line("if({0} < 0) {", ValueRegister);
+
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} < {1}) {", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.PopNumericComparison();
+		}
+		else
+		{
+			FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+			Context.Line("if({0} < 0) {", ValueRegister);
+		}
+
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
@@ -2880,8 +2910,18 @@ IMPL_BYTECODE_BEGIN(asBC_JNS)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
-		Context.Line("if({0} >= 0) {", ValueRegister);
+
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} >= {1}) {", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.PopNumericComparison();
+		}
+		else
+		{
+			FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+			Context.Line("if({0} >= 0) {", ValueRegister);
+		}
+
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
@@ -2900,8 +2940,18 @@ IMPL_BYTECODE_BEGIN(asBC_JP)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
-		Context.Line("if({0} > 0) {", ValueRegister);
+
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} > {1}) {", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.PopNumericComparison();
+		}
+		else
+		{
+			FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+			Context.Line("if({0} > 0) {", ValueRegister);
+		}
+
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
@@ -2920,8 +2970,18 @@ IMPL_BYTECODE_BEGIN(asBC_JNP)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeWholeStack();
-		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
-		Context.Line("if({0} <= 0) {", ValueRegister);
+
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} <= {1}) {", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.PopNumericComparison();
+		}
+		else
+		{
+			FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
+			Context.Line("if({0} <= 0) {", ValueRegister);
+		}
+
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::Indeterminate;
 		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
 		Context.Line("}");
@@ -2934,6 +2994,18 @@ IMPL_BYTECODE_BEGIN(asBC_TZ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} == {1})", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.Line("   l_byteRegister = 1;");
+			Context.Line("else");
+			Context.Line("   l_byteRegister = 0;");
+
+			Context.PopNumericComparison();
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+			return true;
+		}
+
 		FString ValueRegister = Context.GetValueRegisterForUnsignedComparisonMaybeMaterialize();
 		Context.Line("if({0} == 0)", ValueRegister);
 		Context.Line("   l_byteRegister = 1;");
@@ -2949,6 +3021,18 @@ IMPL_BYTECODE_BEGIN(asBC_TNZ)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} != {1})", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.Line("   l_byteRegister = 1;");
+			Context.Line("else");
+			Context.Line("   l_byteRegister = 0;");
+
+			Context.PopNumericComparison();
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+			return true;
+		}
+
 		FString ValueRegister = Context.GetValueRegisterForUnsignedComparisonMaybeMaterialize();
 		Context.Line("if({0} != 0)", ValueRegister);
 		Context.Line("   l_byteRegister = 1;");
@@ -2964,6 +3048,18 @@ IMPL_BYTECODE_BEGIN(asBC_TS)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} < {1})", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.Line("   l_byteRegister = 1;");
+			Context.Line("else");
+			Context.Line("   l_byteRegister = 0;");
+
+			Context.PopNumericComparison();
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+			return true;
+		}
+
 		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
 		Context.Line("if({0} < 0)", ValueRegister);
 		Context.Line("   l_byteRegister = 1;");
@@ -2979,6 +3075,18 @@ IMPL_BYTECODE_BEGIN(asBC_TNS)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} >= {1})", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.Line("   l_byteRegister = 1;");
+			Context.Line("else");
+			Context.Line("   l_byteRegister = 0;");
+
+			Context.PopNumericComparison();
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+			return true;
+		}
+
 		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
 		Context.Line("if({0} >= 0)", ValueRegister);
 		Context.Line("   l_byteRegister = 1;");
@@ -2994,6 +3102,18 @@ IMPL_BYTECODE_BEGIN(asBC_TP)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} > {1})", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.Line("   l_byteRegister = 1;");
+			Context.Line("else");
+			Context.Line("   l_byteRegister = 0;");
+
+			Context.PopNumericComparison();
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+			return true;
+		}
+
 		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
 		Context.Line("if({0} > 0)", ValueRegister);
 		Context.Line("   l_byteRegister = 1;");
@@ -3009,6 +3129,18 @@ IMPL_BYTECODE_BEGIN(asBC_TNP)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		if (!Context.PendingNumericLeft.IsEmpty())
+		{
+			Context.Line("if({0} <= {1})", Context.PendingNumericLeft, Context.PendingNumericRight);
+			Context.Line("   l_byteRegister = 1;");
+			Context.Line("else");
+			Context.Line("   l_byteRegister = 0;");
+
+			Context.PopNumericComparison();
+			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+			return true;
+		}
+
 		FString ValueRegister = Context.GetValueRegisterForSignedComparisonMaybeMaterialize();
 		Context.Line("if({0} <= 0)", ValueRegister);
 		Context.Line("   l_byteRegister = 1;");
@@ -3410,10 +3542,7 @@ IMPL_BYTECODE_BEGIN(asBC_CMPd)
 		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Double);
 		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Double);
 
-		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_Var(0), Context.VArg_Var(1));
-		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_Var(0), Context.VArg_Var(1));
-		Context.Line("  else                l_byteRegister = 1;");
-		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		Context.PushNumericComparison(Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -3426,10 +3555,7 @@ IMPL_BYTECODE_BEGIN(asBC_CMPu)
 		check(Context.VArg_IsNumeric(0));
 		check(Context.VArg_IsNumeric(1));
 
-		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_Var(0), Context.VArg_Var(1));
-		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_Var(0), Context.VArg_Var(1));
-		Context.Line("  else                l_byteRegister = 1;");
-		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		Context.PushNumericComparison(Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -3442,10 +3568,7 @@ IMPL_BYTECODE_BEGIN(asBC_CMPf)
 		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
 		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Float);
 
-		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_Var(0), Context.VArg_Var(1));
-		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_Var(0), Context.VArg_Var(1));
-		Context.Line("  else                l_byteRegister = 1;");
-		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		Context.PushNumericComparison(Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };
@@ -3458,10 +3581,7 @@ IMPL_BYTECODE_BEGIN(asBC_CMPi)
 		check(Context.VArg_IsNumeric(0));
 		check(Context.VArg_IsNumeric(1));
 
-		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
-		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
-		Context.Line("  else                l_byteRegister = 1;");
-		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		Context.PushNumericComparison(Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
 		return true;
 	}
 };
@@ -3473,10 +3593,8 @@ IMPL_BYTECODE_BEGIN(asBC_CMPIi)
 	{
 		check(Context.VArg_IsNumeric(0));
 
-		Context.Line("  if ({0} == value_as<int>({1}))     l_byteRegister = 0;", Context.VArg_SignedVar(0), Context.BCConstant_DWord());
-		Context.Line("  else if ({0} < value_as<int>({1})) l_byteRegister = -1;", Context.VArg_SignedVar(0), Context.BCConstant_DWord());
-		Context.Line("  else                l_byteRegister = 1;");
-		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		FString ConstantValue = FString::Printf(TEXT("value_as<int>(%s)"), *Context.BCConstant_DWord());
+		Context.PushNumericComparison(Context.VArg_SignedVar(0), ConstantValue);
 		return true;
 	}
 };
@@ -3488,10 +3606,8 @@ IMPL_BYTECODE_BEGIN(asBC_CMPIf)
 	{
 		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Float);
 
-		Context.Line("  if ({0} == value_as<float>({1}))     l_byteRegister = 0;", Context.VArg_Var(0), Context.BCConstant_DWord());
-		Context.Line("  else if ({0} < value_as<float>({1})) l_byteRegister = -1;", Context.VArg_Var(0), Context.BCConstant_DWord());
-		Context.Line("  else                l_byteRegister = 1;");
-		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		FString ConstantValue = FString::Printf(TEXT("value_as<float>(%s)"), *Context.BCConstant_DWord());
+		Context.PushNumericComparison(Context.VArg_Var(0), ConstantValue);
 		return true;
 	}
 };
@@ -3503,10 +3619,8 @@ IMPL_BYTECODE_BEGIN(asBC_CMPIu)
 	{
 		check(Context.VArg_IsNumeric(0));
 
-		Context.Line("  if ({0} == value_as<uint32>({1}))     l_byteRegister = 0;", Context.VArg_Var(0), Context.BCConstant_DWord());
-		Context.Line("  else if ({0} < value_as<uint32>({1})) l_byteRegister = -1;", Context.VArg_Var(0), Context.BCConstant_DWord());
-		Context.Line("  else                l_byteRegister = 1;");
-		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		FString ConstantValue = FString::Printf(TEXT("value_as<uint32>(%s)"), *Context.BCConstant_DWord());
+		Context.PushNumericComparison(Context.VArg_Var(0), ConstantValue);
 		return true;
 	}
 };
@@ -5717,10 +5831,7 @@ IMPL_BYTECODE_BEGIN(asBC_CMPi64)
 		check(Context.VArg_IsNumeric(0));
 		check(Context.VArg_IsNumeric(1));
 
-		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
-		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
-		Context.Line("  else                l_byteRegister = 1;");
-		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		Context.PushNumericComparison(Context.VArg_SignedVar(0), Context.VArg_SignedVar(1));
 		return true;
 	}
 };
@@ -5733,10 +5844,7 @@ IMPL_BYTECODE_BEGIN(asBC_CMPu64)
 		check(Context.VArg_IsNumeric(0));
 		check(Context.VArg_IsNumeric(1));
 
-		Context.Line("  if ({0} == {1})     l_byteRegister = 0;", Context.VArg_Var(0), Context.VArg_Var(1));
-		Context.Line("  else if ({0} < {1}) l_byteRegister = -1;", Context.VArg_Var(0), Context.VArg_Var(1));
-		Context.Line("  else                l_byteRegister = 1;");
-		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		Context.PushNumericComparison(Context.VArg_Var(0), Context.VArg_Var(1));
 		return true;
 	}
 };

@@ -2693,6 +2693,59 @@ FString FStaticJITContext::GetValueRegisterForSignedComparisonMaybeMaterialize()
 	}
 }
 
+void FStaticJITContext::PushNumericComparison(const FString& Left, const FString& Right)
+{
+	check(PendingNumericLeft.IsEmpty());
+	check(PendingNumericRight.IsEmpty());
+
+	bool bSetAsPending = false;
+	if (Instructions.IsValidIndex(CurrentInstructionIndex+1))
+	{
+		auto& NextInstr = Instructions[CurrentInstructionIndex+1];
+		asEBCInstr NextInstrBC = GetInstr(NextInstr.BC);
+		if (NextInstr.ReceivedJumps.IsEmpty()
+			&& (
+				NextInstrBC == asBC_TZ
+				|| NextInstrBC == asBC_TNZ
+				|| NextInstrBC == asBC_TS
+				|| NextInstrBC == asBC_TNS
+				|| NextInstrBC == asBC_TP
+				|| NextInstrBC == asBC_TNP
+				|| NextInstrBC == asBC_JZ
+				|| NextInstrBC == asBC_JNZ
+				|| NextInstrBC == asBC_JS
+				|| NextInstrBC == asBC_JNS
+				|| NextInstrBC == asBC_JP
+				|| NextInstrBC == asBC_JNP
+			))
+		{
+			bSetAsPending = true;
+		}
+	}
+
+	if (bSetAsPending)
+	{
+		PendingNumericLeft = Left;
+		PendingNumericRight = Right;
+	}
+	else
+	{
+		Line("  if ({0} == {1})     l_byteRegister = 0;", Left, Right);
+		Line("  else if ({0} < {1}) l_byteRegister = -1;", Left, Right);
+		Line("  else                l_byteRegister = 1;");
+		ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+	}
+}
+
+void FStaticJITContext::PopNumericComparison()
+{
+	check(!PendingNumericLeft.IsEmpty());
+	check(!PendingNumericRight.IsEmpty());
+
+	PendingNumericLeft.Reset();
+	PendingNumericRight.Reset();
+}
+
 FString FStaticJITContext::StackAddress_At(int32 DWordOffset)
 {
 	check(IsStackOffsetMaterialized(DWordOffset));
