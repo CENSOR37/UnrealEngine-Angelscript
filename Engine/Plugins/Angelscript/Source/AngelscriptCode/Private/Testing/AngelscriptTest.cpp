@@ -4,6 +4,7 @@
 #include "AngelscriptManager.h"
 #include "Binds/Bind_Debugging.h"
 #include "GameFramework/OnlineReplStructs.h"
+#include "GameplayTagContainer.h"
 #include "Misc/AutomationTest.h"
 
 #include "StartAngelscriptHeaders.h"
@@ -23,6 +24,11 @@ bool WithEditor() {
 }
 
 static FString LexToString(const FUniqueNetIdRepl& Value)
+{
+	return Value.ToString();
+}
+
+static FString LexToString(const FGameplayTag& Value)
 {
 	return Value.ToString();
 }
@@ -215,6 +221,7 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindBasicAsserts(T);
 
 	BindAssertEq<int>(T, "int");
+	BindAssertEq<uint32>(T, "uint32");
 	BindAssertEq<float>(T, "float32");
 	BindAssertEq<double>(T, "float64");
 	BindAssertEq<bool>(T, "bool");
@@ -223,8 +230,10 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindAssertEq<FVector>(T, "FVector");
 	BindAssertEq<FRotator>(T, "FRotator");
 	BindAssertEq<FUniqueNetIdRepl>(T, "FUniqueNetIdRepl");
+	BindAssertEq<FGameplayTag>(T, "FGameplayTag");
 
 	BindAssertNotEq<int>(T, "int");
+	BindAssertNotEq<uint32>(T, "uint32");
 	BindAssertNotEq<float>(T, "float32");
 	BindAssertNotEq<double>(T, "float64");
 	BindAssertNotEq<bool>(T, "bool");
@@ -233,23 +242,28 @@ void FAngelscriptTest::BindAsserts(FAngelscriptBinds& T)
 	BindAssertNotEq<FVector>(T, "FVector");
 	BindAssertNotEq<FRotator>(T, "FRotator");
 	BindAssertNotEq<FUniqueNetIdRepl>(T, "FUniqueNetIdRepl");
+	BindAssertNotEq<FGameplayTag>(T, "FGameplayTag");
 
 	BindAssertAlmostEq<float>(T, "float32");
 	BindAssertAlmostEq<double>(T, "float64");
 
 	BindAssertLessThan<int>(T, "int");
+	BindAssertLessThan<uint32>(T, "uint32");
 	BindAssertLessThan<float>(T, "float32");
 	BindAssertLessThan<double>(T, "float64");
 
 	BindAssertGreaterThan<int>(T, "int");
+	BindAssertGreaterThan<uint32>(T, "uint32");
 	BindAssertGreaterThan<float>(T, "float32");
 	BindAssertGreaterThan<double>(T, "float64");
 
 	BindAssertLessThanOrEqual<int>(T, "int");
+	BindAssertLessThanOrEqual<uint32>(T, "uint32");
 	BindAssertLessThanOrEqual<float>(T, "float32");
 	BindAssertLessThanOrEqual<double>(T, "float64");
 
 	BindAssertGreaterThanOrEqual<int>(T, "int");
+	BindAssertGreaterThanOrEqual<uint32>(T, "uint32");
 	BindAssertGreaterThanOrEqual<float>(T, "float32");
 	BindAssertGreaterThanOrEqual<double>(T, "float64");
 
