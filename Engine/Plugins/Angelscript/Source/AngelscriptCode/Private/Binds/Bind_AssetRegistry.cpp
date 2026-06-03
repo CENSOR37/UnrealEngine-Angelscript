@@ -18,7 +18,7 @@ IAssetRegistry& GetAssetRegistry()
 	return AssetRegistryModule.Get();
 }
 
-AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetData(FAngelscriptBinds::EOrder::Late, []
+AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetData(FAngelscriptBinds::EOrder::Normal, []
 {
 	auto FAssetData_ = FAngelscriptBinds::ExistingClass("FAssetData");
 
@@ -27,6 +27,15 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_AssetData(FAngelscriptBinds::E
 	FAssetData_.Method("bool IsInstanceOf(const UClass BaseClass, bool bResolveClass = false) const", [](const FAssetData* AssetData, const UClass* BaseClass, bool bResolveClass = false) -> bool
 	{
 		return AssetData->IsInstanceOf(BaseClass, bResolveClass ? EResolveClass::Yes : EResolveClass::No);
+	});
+	FAssetData_.Method("bool opEquals(const FAssetData& Other) const", &FAssetData::operator==);
+	FAssetData_.Method("int opCmp(const FAssetData& Other) const", [](const FAssetData& AssetData, const FAssetData& Other) -> int
+	{
+		if (AssetData.PackageName == Other.PackageName)
+		{
+			return Other.AssetName.Compare(AssetData.AssetName);
+		}
+		return Other.PackageName.Compare(AssetData.PackageName);
 	});
 
 	FAssetData_.Method("bool IsBlueprintChildOf(const UClass BaseClass, bool bExactClass = false) const",
