@@ -1544,6 +1544,38 @@ void FBlueprintCompilationManagerImpl::FlushCompilationQueueImpl(bool bSuppressB
 					// Force recreate the CDO
 					BPGC->SetDefaultObject(nullptr);
 					BPGC->GetDefaultObject(true);
+
+// HAZE FIX(LV): Copy default properties from old CDO earlier
+					
+					// Before, unreal would only copy properties from the old CDO during the reinstance step
+					// and not use a delta copy there, causing all properties to be copied.
+
+					// Currently, for angelscript reasons, we need to do a delta copy in the reinstance step,
+					// or property changes in angelscript cdos will not propagate to child classes.
+
+					// Therefore we need to fill our cdo here already, because it may be used as a template by subclasses in
+					// later iterations of this loop, and we need to have the correct values in that template,
+					// or the delta CPFUO later will break.
+					
+					if (UObject* NewSkelCDO = BPGC->GetDefaultObject(false))
+					{
+						if (!BPGC->bIsScriptClass)
+						{
+							if (TObjectPtr<UObject>* FoundOldSkelCDO = OldCDOs.Find(BP))
+							{
+								if (UObject* OldSkelCDO = *FoundOldSkelCDO)
+								{
+									UEngine::FCopyPropertiesForUnrelatedObjectsParams CopyParams;
+									CopyParams.bDoDelta = true;
+									CopyParams.bCopyDeprecatedProperties = true;
+									CopyParams.bSkipCompilerGeneratedDefaults = true;
+									CopyParams.bClearReferences = false;
+									UEngine::CopyPropertiesForUnrelatedObjects(OldSkelCDO, NewSkelCDO, CopyParams);
+								}
+							}
+						}
+					}
+// END HAZE FIX
 				}
 				
 				if(CompilerData.IsSkeletonOnly() && BP->bIsRegeneratingOnLoad)
