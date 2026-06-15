@@ -82,6 +82,11 @@ void FAngelscriptBindDatabase::Save(const FString& Path)
 				Headers.Add(FAngelscriptClassHeader{ DelegateFunction->GetPathName(), HeaderPath });
 		}
 
+		Headers.StableSort([](const FAngelscriptClassHeader& a, const FAngelscriptClassHeader& b)
+		{
+			return a.UnrealPath < b.UnrealPath;
+		});
+		
 		Writer << Headers;
 
 		bool bSaveSuccess = FFileHelper::SaveArrayToFile(HeaderData, *(Path + TEXT(".Headers")));

@@ -1391,7 +1391,18 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 		};
 	};
 
+	TSet<UClass*> AllClasses;
+
 	for (UClass* Class : TObjectRange<UClass>())
+		AllClasses.Add(Class);
+
+	//TObjectRange is by design non-deterministic. To achieve stable binds database, first sort the classes.
+	AllClasses.StableSort([](const UClass& a, const UClass& b)
+	{
+		return a.GetFullName() < b.GetFullName();
+	});
+
+	for (UClass* Class : AllClasses)
 		FClassVisiter::Visit(ScriptEngine, Class, ClassesToBind, VisitedClasses);
 
 	for (auto& BindOrder : ClassesToBind)

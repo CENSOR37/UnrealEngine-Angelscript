@@ -1238,7 +1238,18 @@ static const FName NAME_Property_Struct_DeprecatedProperty("DeprecatedProperty")
 static const FName NAME_Property_Struct_DeprecationMessage("DeprecationMessage");
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_StructDetails((int32)FAngelscriptBinds::EOrder::Late+105, []
 {
+	TSet<UScriptStruct*> AllStructs;
+
 	for (UScriptStruct* Struct : TObjectRange<UScriptStruct>())
+		AllStructs.Add(Struct);
+
+	//TObjectRange is by design non-deterministic. To achieve stable binds database, first sort the structs.
+	AllStructs.StableSort([](const UScriptStruct& a, const UScriptStruct& b)
+	{
+		return a.GetFullName() < b.GetFullName();
+	});
+
+	for (UScriptStruct* Struct : AllStructs)
 	{
 		if (!ShouldBindEngineType(Struct))
 			continue;
