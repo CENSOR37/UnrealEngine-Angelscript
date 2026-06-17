@@ -122,9 +122,6 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform3f_Interactions(FAng
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FTransform3f_, "FTransform3f");
 
 	FTransform3f_.Method("FTransform3f& opAssign(const FTransform3f& Other)", METHODPR_TRIVIAL(FTransform3f&, FTransform3f, operator=, (const FTransform3f&)));
-	FTransform3f_.Method("FTransform3f Inverse() const", METHOD_TRIVIAL(FTransform3f, Inverse));
-	FTransform3f_.Method("void Blend(const FTransform3f& Atom1, const FTransform3f& Atom2, float32 Alpha)", METHODPR_TRIVIAL(void, FTransform3f, Blend, (const FTransform3f&,const FTransform3f&,float)));
-	FTransform3f_.Method("void BlendWith(const FTransform3f& OtherAtom, float32 Alpha)", METHODPR_TRIVIAL(void, FTransform3f, BlendWith, (const FTransform3f&, float)));
 
 	FTransform3f_.Method("FTransform3f opMul(const FTransform3f& Other) const", METHODPR_TRIVIAL(FTransform3f, FTransform3f, operator*, (const FTransform3f&)const));
 	FTransform3f_.Method("FTransform3f opMul(const FQuat4f& Other) const", METHODPR_TRIVIAL(FTransform3f, FTransform3f, operator*, (const FQuat4f&)const));

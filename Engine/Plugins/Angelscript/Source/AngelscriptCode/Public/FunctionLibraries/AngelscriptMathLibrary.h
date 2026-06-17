@@ -717,24 +717,115 @@ class UAngelscriptFTransformLibrary : public UObject
 
 public:
 
+	/** Set this transform to the weighted blend of the supplied two transforms. */
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
 	static void Blend(FTransform& Transform, const FTransform& Atom1, const FTransform& Atom2, double Alpha)
 	{
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		if (!Atom1.IsRotationNormalized() || !Atom2.IsRotationNormalized())
+		{
+			FAngelscriptManager::Throw("Cannot blend transform with rotation that is not normalized");
+			return;
+		}
+#endif
+
 		Transform.Blend(Atom1, Atom2, (float)Alpha);
 	}
 
+	/** Set this Transform to the weighted blend of it and the supplied Transform. */
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
 	static void BlendWith(FTransform& Transform, const FTransform& OtherAtom, double Alpha)
 	{
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		if (!Transform.IsRotationNormalized() || !OtherAtom.IsRotationNormalized())
+		{
+			FAngelscriptManager::Throw("Cannot blend transform with rotation that is not normalized");
+			return;
+		}
+#endif
+
 		return Transform.BlendWith(OtherAtom, (float)Alpha);
 	}
 
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static FMatrix ToMatrixWithScale(const FTransform& Transform)
+	{
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		if (!Transform.IsRotationNormalized())
+		{
+			FAngelscriptManager::Throw("Transform rotation is not normalized");
+			return FMatrix{ForceInit};
+		}
+#endif
+
+		return Transform.ToMatrixWithScale();
+	}
+
+	/**
+	* Convert this Transform to matrix with scaling and compute the inverse of that.
+	*/
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static FMatrix ToInverseMatrixWithScale(const FTransform& Transform)
+	{
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		if (!Transform.IsRotationNormalized())
+		{
+			FAngelscriptManager::Throw("Transform rotation is not normalized");
+			return FMatrix{ForceInit};
+		}
+#endif
+
+		return Transform.ToInverseMatrixWithScale();
+	}
+
+	/**
+	* Convert this Transform to a transformation matrix, ignoring its scaling
+	*/
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static FMatrix ToMatrixNoScale(const FTransform& Transform)
+	{
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		if (!Transform.IsRotationNormalized())
+		{
+			FAngelscriptManager::Throw("Transform rotation is not normalized");
+			return FMatrix{ForceInit};
+		}
+#endif
+
+		return Transform.ToMatrixNoScale();
+	}
+
+	/**
+	* Convert this Transform to inverse.
+	*/
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static FTransform Inverse(const FTransform& Transform)
+	{
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		if (!Transform.IsRotationNormalized())
+		{
+			FAngelscriptManager::Throw("Transform rotation is not normalized");
+			return FTransform();
+		}
+#endif
+
+		return Transform.Inverse();
+	}
+
+	/**
+	* Transform a rotation.
+	* For example if this is a LocalToWorld transform, TransformRotation(Q) would transform Q from local to world space.
+	*/
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
 	static FRotator TransformRotation(const FTransform& Transform, const FRotator& R)
 	{
 		return Transform.TransformRotation(R.Quaternion()).Rotator();
 	}
 
+	/**
+	* Inverse transform a rotation.
+	* For example if this is a LocalToWorld transform, InverseTransformRotation(Q) would transform Q from world to local space.
+	*/
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
 	static FRotator InverseTransformRotation(const FTransform& Transform, const FRotator& R)
 	{
@@ -790,6 +881,53 @@ class UAngelscriptFTransform3fLibrary : public UObject
 	GENERATED_BODY()
 
 public:
+
+	/** Set this transform to the weighted blend of the supplied two transforms. */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static void Blend(FTransform3f& Transform, const FTransform3f& Atom1, const FTransform3f& Atom2, float Alpha)
+	{
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		if (!Atom1.IsRotationNormalized() || !Atom2.IsRotationNormalized())
+		{
+			FAngelscriptManager::Throw("Cannot blend transform with rotation that is not normalized");
+			return;
+		}
+#endif
+
+		Transform.Blend(Atom1, Atom2, Alpha);
+	}
+
+	/** Set this Transform to the weighted blend of it and the supplied Transform. */
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static void BlendWith(FTransform3f& Transform, const FTransform3f& OtherAtom, float Alpha)
+	{
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		if (!Transform.IsRotationNormalized() || !OtherAtom.IsRotationNormalized())
+		{
+			FAngelscriptManager::Throw("Cannot blend transform with rotation that is not normalized");
+			return;
+		}
+#endif
+
+		return Transform.BlendWith(OtherAtom, Alpha);
+	}
+
+	/**
+	* Convert this Transform to inverse.
+	*/
+	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
+	static FTransform3f Inverse(const FTransform3f& Transform)
+	{
+#if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
+		if (!Transform.IsRotationNormalized())
+		{
+			FAngelscriptManager::Throw("Transform rotation is not normalized");
+			return FTransform3f();
+		}
+#endif
+
+		return Transform.Inverse();
+	}
 
 	UFUNCTION(ScriptCallable, Meta = (ScriptTrivial))
 	static FRotator3f TransformRotation(const FTransform3f& Transform, const FRotator3f& R)
