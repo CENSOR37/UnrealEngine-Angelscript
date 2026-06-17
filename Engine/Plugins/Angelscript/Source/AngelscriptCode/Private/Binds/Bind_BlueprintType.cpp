@@ -742,23 +742,21 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 		auto* ScriptType = Binds.GetTypeInfo();
 
 		// Inherit properties an functions from the parent class
-		if (Class->GetSuperClass() != nullptr)
+		UClass* SuperClass = Class->GetSuperClass();
+		while (SuperClass != nullptr)
 		{
-			auto InheritType = FAngelscriptType::GetByClass(Class->GetSuperClass());
+			auto InheritType = FAngelscriptType::GetByClass(SuperClass);
 			// Check if superclass is bound in angelscript before performing lookup
-			if (InheritType != nullptr)
+			if (InheritType.IsValid())
 			{
 				auto* InheritScriptType = ScriptEngine->GetTypeInfoByName(TCHAR_TO_ANSI(*InheritType->GetAngelscriptTypeName()));
-
 				if (InheritScriptType != nullptr)
-				{
 					ScriptType->CopySystemType(InheritScriptType);
-				}
+
+				break;
 			}
-			else
-			{
-				UE_LOG(Angelscript, Warning, TEXT("Cant find angelscript binding for SuperClass: %s of Class: %s"), *Class->GetSuperClass()->GetName(), *Class->GetName());
-			}
+
+			SuperClass = SuperClass->GetSuperClass();
 		}
 
 		// Bind Properties from database
@@ -1370,6 +1368,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 			if (bAlreadyVisited)
 				return;
 
+			if (auto* SuperClass = Class->GetSuperClass())
+				Visit(ScriptEngine, SuperClass, ClassesToBind, VisitedClasses);
+
 			FBindOrder BindOrder;
 			BindOrder.Class = Class;
 			BindOrder.Type = FAngelscriptType::GetByClass(Class);
@@ -1377,14 +1378,26 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Defaults((int32)FAngelscriptBi
 				return;
 
 			BindOrder.ScriptType = ScriptEngine->GetTypeInfoByName(TCHAR_TO_ANSI(*BindOrder.Type->GetAngelscriptTypeName()));
-
 			if (auto* SuperClass = Class->GetSuperClass())
 			{
-				Visit(ScriptEngine, Class->GetSuperClass(), ClassesToBind, VisitedClasses);
+				// Find the first superclass that has a script class bound. Skip any classes that are not bound due to eg NotBlueprintType
+				UClass* ScriptSuperClass = SuperClass;
+				while (ScriptSuperClass != nullptr)
+				{
+					BindOrder.InheritType = FAngelscriptType::GetByClass(ScriptSuperClass);
+					if (BindOrder.InheritType.IsValid())
+					{
+						BindOrder.InheritScriptType = ScriptEngine->GetTypeInfoByName(TCHAR_TO_ANSI(*BindOrder.InheritType->GetAngelscriptTypeName()));
+						break;
+					}
 
-				BindOrder.InheritType = FAngelscriptType::GetByClass(Class->GetSuperClass());
-				if (BindOrder.InheritType.IsValid())
-					BindOrder.InheritScriptType = ScriptEngine->GetTypeInfoByName(TCHAR_TO_ANSI(*BindOrder.InheritType->GetAngelscriptTypeName()));
+					ScriptSuperClass = ScriptSuperClass->GetSuperClass();
+				}
+
+				if (BindOrder.InheritScriptType == nullptr && BindOrder.ScriptType != nullptr && Class != UObject::StaticClass())
+				{
+					UE_LOG(Angelscript, Warning, TEXT("Can't find angelscript binding for SuperClass of class: %s"), *Class->GetName());
+				}
 			}
 
 			ClassesToBind.Add(BindOrder);

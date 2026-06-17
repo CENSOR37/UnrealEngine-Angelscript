@@ -1757,10 +1757,16 @@ void FAngelscriptDebugServer::SendDebugDatabase(FSocket* Client)
 			if (ClassPtr != nullptr)
 			{
 				UClass* SuperPtr = ClassPtr->GetSuperClass();
-				if (SuperPtr != nullptr)
+				while (SuperPtr != nullptr)
 				{
-					FString SuperName = FAngelscriptType::GetBoundClassName(SuperPtr);
-					TypeDesc->SetStringField(TEXT("inherits"), SuperName);
+					auto SuperType = FAngelscriptType::GetByClass(SuperPtr);
+					if (SuperType.IsValid())
+					{
+						TypeDesc->SetStringField(TEXT("inherits"), SuperType->GetAngelscriptTypeName());
+						break;
+					}
+
+					SuperPtr = SuperPtr->GetSuperClass();
 				}
 			}
 		}
