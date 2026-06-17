@@ -21,7 +21,7 @@ namespace EpicGames.UHT.Parsers
 	{
 
 // AS FIX (LV): Angelscript support
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void ScriptCallableSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
@@ -29,28 +29,28 @@ namespace EpicGames.UHT.Parsers
 		}
 // END AS FIX
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void BlueprintAuthorityOnlySpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
 			function.FunctionFlags |= EFunctionFlags.BlueprintAuthorityOnly;
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void BlueprintCallableSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
 			function.FunctionFlags |= EFunctionFlags.BlueprintCallable;
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void BlueprintCosmeticSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
 			function.FunctionFlags |= EFunctionFlags.BlueprintCosmetic;
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void BlueprintGetterSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
@@ -66,7 +66,7 @@ namespace EpicGames.UHT.Parsers
 			function.MetaData.Add(UhtNames.BlueprintGetter, "");
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void BlueprintImplementableEventSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
@@ -94,7 +94,7 @@ namespace EpicGames.UHT.Parsers
 			function.FunctionFlags &= ~EFunctionFlags.Native;
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void BlueprintNativeEventSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
@@ -139,7 +139,7 @@ namespace EpicGames.UHT.Parsers
 			}
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void BlueprintSetterSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
@@ -178,14 +178,14 @@ namespace EpicGames.UHT.Parsers
 			}
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void CustomThunkSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
 			function.FunctionExportFlags |= UhtFunctionExportFlags.CustomThunk;
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void ExecSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
@@ -196,7 +196,7 @@ namespace EpicGames.UHT.Parsers
 			}
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void NetMulticastSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
@@ -209,14 +209,14 @@ namespace EpicGames.UHT.Parsers
 			function.FunctionFlags |= EFunctionFlags.NetMulticast;
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void ReliableSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
 			function.FunctionFlags |= EFunctionFlags.NetReliable;
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void SealedEventSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
@@ -302,7 +302,7 @@ namespace EpicGames.UHT.Parsers
 			{
 				specifierContext.MessageSite.LogError("BlueprintImplementableEvent or BlueprintNativeEvent functions cannot be declared as a ServiceResponse");
 			}
-
+Legacy
 			function.FunctionFlags |= EFunctionFlags.Net;
 			function.FunctionFlags |= EFunctionFlags.NetReliable;
 			function.FunctionFlags |= EFunctionFlags.NetResponse;
@@ -316,7 +316,7 @@ namespace EpicGames.UHT.Parsers
 			}
 		}
 
-		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.Legacy)]
+		[UhtSpecifier(Extends = UhtTableNames.Function, ValueType = UhtSpecifierValueType.None)]
 		private static void UnreliableSpecifier(UhtSpecifierContext specifierContext)
 		{
 			UhtFunction function = (UhtFunction)specifierContext.Type;
@@ -500,7 +500,7 @@ namespace EpicGames.UHT.Parsers
 							function.RPCResponseId = (ushort)id;
 						}
 					}
-					else
+					elseLegacy
 					{
 						// No error message???
 					}

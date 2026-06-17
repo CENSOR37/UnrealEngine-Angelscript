@@ -128,12 +128,12 @@ UKismetSystemLibrary::UKismetSystemLibrary(const FObjectInitializer& ObjectIniti
 void UKismetSystemLibrary::StackTraceImpl(const FFrame& StackFrame)
 {
 	const FString Trace = StackFrame.GetStackTrace();
-	UE_LOG(LogBlueprintUserMessages, Log, TEXT("\n%s"), *Trace);
+	UE_LOGF(LogBlueprintUserMessages, Log, "\n%ls", *Trace);
 }
 
 void UKismetSystemLibrary::RaiseScriptError(const FString& ErrorMessage)
 {
-#if !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
+#if !(UE_BUILD_TEST || UE_BUILD_SHIPPING) || WITH_EDITOR
 	FFrame* TopFrame = FFrame::GetThreadLocalTopStackFrame();
 	if (TopFrame)
 	{
@@ -141,10 +141,10 @@ void UKismetSystemLibrary::RaiseScriptError(const FString& ErrorMessage)
 		const FBlueprintExceptionInfo ExceptionInfo(EBlueprintExceptionType::UserRaisedError, FText::FromString(ErrorMessage));
 		FBlueprintCoreDelegates::ThrowScriptException(TopFrame->Object, *TopFrame, ExceptionInfo);
 	#else
-		UE_LOG(LogBlueprintUserMessages, Error, TEXT("%s:\n%s"), *ErrorMessage, *TopFrame->GetStackTrace());
+		UE_LOGF(LogBlueprintUserMessages, Error, "%ls:\n%ls", *ErrorMessage, *TopFrame->GetStackTrace());
 	#endif	// WITH_EDITOR
 	}
-#endif	// !(UE_BUILD_TEST || UE_BUILD_SHIPPING)
+#endif	// !(UE_BUILD_TEST || UE_BUILD_SHIPPING) || WITH_EDITOR
 }
 
 FString UKismetSystemLibrary::GetObjectName(const UObject* Object)
@@ -161,6 +161,30 @@ FSoftObjectPath UKismetSystemLibrary::GetSoftObjectPath(const UObject* Object)
 {
 	return FSoftObjectPath(Object);
 }
+
+#if WITH_EDITOR
+UObject* UKismetSystemLibrary::GetObjectFromSoftPath(const FSoftObjectPath& Path)
+{
+	UObject* Object = nullptr;
+	Object = Path.ResolveObject();
+	if (!Object)
+	{
+		Object = Path.TryLoad();
+	}
+	return Object;
+}
+
+UClass* UKismetSystemLibrary::GetClassFromSoftPath(const FSoftClassPath& Path)
+{
+	UClass* Class = nullptr;
+	Class = Path.ResolveClass();
+	if (!Class)
+	{
+		Class = Path.TryLoadClass<UObject>();
+	}
+	return Class;
+}
+#endif
 
 FString UKismetSystemLibrary::GetSystemPath(const UObject* Object)
 {
@@ -420,11 +444,11 @@ void UKismetSystemLibrary::LogString(const FString& InString, bool bPrintToLog)
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST) || USE_LOGGING_IN_SHIPPING // Do not Print in Shipping or Test unless explictly enabled.
 	if(bPrintToLog)
 	{
-		UE_LOG(LogBlueprintUserMessages, Log, TEXT("%s"), *InString);
+		UE_LOGF(LogBlueprintUserMessages, Log, "%ls", *InString);
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Verbose, TEXT("%s"), *InString);
+		UE_LOGF(LogBlueprintUserMessages, Verbose, "%ls", *InString);
 	}	
 #endif
 }
@@ -479,7 +503,7 @@ void UKismetSystemLibrary::PrintString(const UObject* WorldContextObject, const 
 
 	if (bPrintToLog)
 	{
-		UE_LOG(LogBlueprintUserMessages, Log, TEXT("%s"), *FinalLogString);
+		UE_LOGF(LogBlueprintUserMessages, Log, "%ls", *FinalLogString);
 		
 		APlayerController* PC = (WorldContextObject ? UGameplayStatics::GetPlayerController(WorldContextObject, 0) : NULL);
 		ULocalPlayer* LocalPlayer = (PC ? Cast<ULocalPlayer>(PC->Player) : NULL);
@@ -490,7 +514,7 @@ void UKismetSystemLibrary::PrintString(const UObject* WorldContextObject, const 
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Verbose, TEXT("%s"), *FinalLogString);
+		UE_LOGF(LogBlueprintUserMessages, Verbose, "%ls", *FinalLogString);
 	}
 
 	// Also output to the screen, if possible
@@ -511,7 +535,7 @@ void UKismetSystemLibrary::PrintString(const UObject* WorldContextObject, const 
 		}
 		else
 		{
-			UE_LOG(LogBlueprint, VeryVerbose, TEXT("Screen messages disabled (!GAreScreenMessagesEnabled).  Cannot print to screen."));
+			UE_LOGF(LogBlueprint, VeryVerbose, "Screen messages disabled (!GAreScreenMessagesEnabled).  Cannot print to screen.");
 		}
 	}
 #endif
@@ -568,7 +592,7 @@ void UKismetSystemLibrary::ExecuteConsoleCommand(const UObject* WorldContextObje
 
 FString UKismetSystemLibrary::GetConsoleVariableStringValue(const FString& VariableName)
 {
-	FString Value = "";
+	FString Value;
 	
 	IConsoleVariable* Variable = IConsoleManager::Get().FindConsoleVariable(*VariableName);
 	if (Variable)
@@ -577,7 +601,7 @@ FString UKismetSystemLibrary::GetConsoleVariableStringValue(const FString& Varia
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, TEXT("Failed to find console variable '%s'."), *VariableName);
+		UE_LOGF(LogBlueprintUserMessages, Warning, "Failed to find console variable '%ls'.", *VariableName);
 	}
 	
 	return Value;
@@ -594,7 +618,7 @@ float UKismetSystemLibrary::GetConsoleVariableFloatValue(const FString& Variable
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, TEXT("Failed to find console variable '%s'."), *VariableName);
+		UE_LOGF(LogBlueprintUserMessages, Warning, "Failed to find console variable '%ls'.", *VariableName);
 	}
 
 	return Value;
@@ -611,7 +635,7 @@ int32 UKismetSystemLibrary::GetConsoleVariableIntValue(const FString& VariableNa
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, TEXT("Failed to find console variable '%s'."), *VariableName);
+		UE_LOGF(LogBlueprintUserMessages, Warning, "Failed to find console variable '%ls'.", *VariableName);
 	}
 
 	return Value;
@@ -678,7 +702,7 @@ FTimerHandle UKismetSystemLibrary::K2_SetTimer(UObject* Object, FName FunctionFN
 			// FTimerDynamicDelegate expects zero parameters and will choke on execution if it tries
 			// to execute a mismatched function
 // HAZE FIX(LV): Input FName instead of FString
-			UE_LOG(LogBlueprintUserMessages, Warning, TEXT("SetTimer passed a function (%s) that expects parameters."), *FunctionFName.ToString());
+			UE_LOGF(LogBlueprintUserMessages, Warning, "SetTimer passed a function (%ls) that expects parameters.", *FunctionName.ToString());
 // END HAZE FIX
 			return FTimerHandle();
 		}
@@ -701,7 +725,7 @@ FTimerHandle UKismetSystemLibrary::K2_SetTimerForNextTick(UObject* Object, FStri
 			// User passed in a valid function, but one that takes parameters
 			// FTimerDynamicDelegate expects zero parameters and will choke on execution if it tries
 			// to execute a mismatched function
-			UE_LOG(LogBlueprintUserMessages, Warning, TEXT("SetTimerForNextTick passed a function (%s) that expects parameters."), *FunctionName);
+			UE_LOGF(LogBlueprintUserMessages, Warning, "SetTimerForNextTick passed a function (%ls) that expects parameters.", *FunctionName);
 			return FTimerHandle();
 		}
 	}
@@ -734,8 +758,8 @@ FTimerHandle UKismetSystemLibrary::K2_SetTimerDelegate(FTimerDynamicDelegate Del
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, 
-			TEXT("SetTimer passed a bad function (%s) or object (%s)"),
+		UE_LOGF(LogBlueprintUserMessages, Warning, 
+			"SetTimer passed a bad function (%ls) or object (%ls)",
 			*Delegate.GetFunctionName().ToString(), *GetNameSafe(Delegate.GetUObject()));
 	}
 
@@ -756,8 +780,8 @@ FTimerHandle UKismetSystemLibrary::K2_SetTimerForNextTickDelegate(FTimerDynamicD
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning,
-			TEXT("SetTimerForNextTick passed a bad function (%s) or object (%s)"),
+		UE_LOGF(LogBlueprintUserMessages, Warning,
+			"SetTimerForNextTick passed a bad function (%ls) or object (%ls)",
 			*Delegate.GetFunctionName().ToString(), *GetNameSafe(Delegate.GetUObject()));
 	}
 
@@ -786,8 +810,8 @@ void UKismetSystemLibrary::K2_ClearTimerDelegate(FTimerDynamicDelegate Delegate)
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, 
-			TEXT("ClearTimer passed a bad function (%s) or object (%s)"),
+		UE_LOGF(LogBlueprintUserMessages, Warning, 
+			"ClearTimer passed a bad function (%ls) or object (%ls)",
 			*Delegate.GetFunctionName().ToString(), *GetNameSafe(Delegate.GetUObject()));
 	}
 }
@@ -838,8 +862,8 @@ void UKismetSystemLibrary::K2_PauseTimerDelegate(FTimerDynamicDelegate Delegate)
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, 
-			TEXT("PauseTimer passed a bad function (%s) or object (%s)"),
+		UE_LOGF(LogBlueprintUserMessages, Warning, 
+			"PauseTimer passed a bad function (%ls) or object (%ls)",
 			*Delegate.GetFunctionName().ToString(), *GetNameSafe(Delegate.GetUObject()));
 	}
 }
@@ -878,8 +902,8 @@ void UKismetSystemLibrary::K2_UnPauseTimerDelegate(FTimerDynamicDelegate Delegat
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning,
-			TEXT("UnPauseTimer passed a bad function (%s) or object (%s)"),
+		UE_LOGF(LogBlueprintUserMessages, Warning,
+			"UnPauseTimer passed a bad function (%ls) or object (%ls)",
 			*Delegate.GetFunctionName().ToString(), *GetNameSafe(Delegate.GetUObject()));
 	}
 }
@@ -919,8 +943,8 @@ bool UKismetSystemLibrary::K2_IsTimerActiveDelegate(FTimerDynamicDelegate Delega
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, 
-			TEXT("IsTimerActive passed a bad function (%s) or object (%s)"),
+		UE_LOGF(LogBlueprintUserMessages, Warning, 
+			"IsTimerActive passed a bad function (%ls) or object (%ls)",
 			*Delegate.GetFunctionName().ToString(), *GetNameSafe(Delegate.GetUObject()));
 	}
 
@@ -965,8 +989,8 @@ bool UKismetSystemLibrary::K2_IsTimerPausedDelegate(FTimerDynamicDelegate Delega
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, 
-			TEXT("IsTimerPaused passed a bad function (%s) or object (%s)"),
+		UE_LOGF(LogBlueprintUserMessages, Warning, 
+			"IsTimerPaused passed a bad function (%ls) or object (%ls)",
 			*Delegate.GetFunctionName().ToString(), *GetNameSafe(Delegate.GetUObject()));
 	}
 	return bIsPaused;
@@ -1010,8 +1034,8 @@ bool UKismetSystemLibrary::K2_TimerExistsDelegate(FTimerDynamicDelegate Delegate
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning,
-			TEXT("TimerExists passed a bad function (%s) or object (%s)"),
+		UE_LOGF(LogBlueprintUserMessages, Warning,
+			"TimerExists passed a bad function (%ls) or object (%ls)",
 			*Delegate.GetFunctionName().ToString(), *GetNameSafe(Delegate.GetUObject()));
 	}
 	return bTimerExists;
@@ -1055,8 +1079,8 @@ float UKismetSystemLibrary::K2_GetTimerElapsedTimeDelegate(FTimerDynamicDelegate
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, 
-			TEXT("GetTimerElapsedTime passed a bad function (%s) or object (%s)"), 
+		UE_LOGF(LogBlueprintUserMessages, Warning, 
+			"GetTimerElapsedTime passed a bad function (%ls) or object (%ls)", 
 			*Delegate.GetFunctionName().ToString(), *GetNameSafe(Delegate.GetUObject()));
 	}
 	return ElapsedTime;
@@ -1100,8 +1124,8 @@ float UKismetSystemLibrary::K2_GetTimerRemainingTimeDelegate(FTimerDynamicDelega
 	}
 	else
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, 
-			TEXT("GetTimerRemainingTime passed a bad function (%s) or object (%s)"), 
+		UE_LOGF(LogBlueprintUserMessages, Warning, 
+			"GetTimerRemainingTime passed a bad function (%ls) or object (%ls)", 
 			*Delegate.GetFunctionName().ToString(), *GetNameSafe(Delegate.GetUObject()));
 	}
 	return RemainingTime;
@@ -1881,7 +1905,7 @@ bool UKismetSystemLibrary::LineTraceSingle(const UObject* WorldContextObject, co
 {
 	ECollisionChannel CollisionChannel = UEngineTypes::ConvertToCollisionChannel(TraceChannel);
 
-	static const FName LineTraceSingleName(TEXT("LineTraceSingle"));
+	static const FName LineTraceSingleName("LineTraceSingle");
 	FCollisionQueryParams Params = ConfigureCollisionParams(LineTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -1898,7 +1922,7 @@ bool UKismetSystemLibrary::LineTraceMulti(const UObject* WorldContextObject, con
 {
 	ECollisionChannel CollisionChannel = UEngineTypes::ConvertToCollisionChannel(TraceChannel);
 
-	static const FName LineTraceMultiName(TEXT("LineTraceMulti"));
+	static const FName LineTraceMultiName("LineTraceMulti");
 	FCollisionQueryParams Params = ConfigureCollisionParams(LineTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -1913,7 +1937,7 @@ bool UKismetSystemLibrary::LineTraceMulti(const UObject* WorldContextObject, con
 
 bool UKismetSystemLibrary::BoxTraceSingle(const UObject* WorldContextObject, const FVector Start, const FVector End, const FVector HalfSize, const FRotator Orientation, ETraceTypeQuery TraceChannel, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, FHitResult& OutHit, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName BoxTraceSingleName(TEXT("BoxTraceSingle"));
+	static const FName BoxTraceSingleName("BoxTraceSingle");
 	FCollisionQueryParams Params = ConfigureCollisionParams(BoxTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -1928,7 +1952,7 @@ bool UKismetSystemLibrary::BoxTraceSingle(const UObject* WorldContextObject, con
 
 bool UKismetSystemLibrary::BoxTraceMulti(const UObject* WorldContextObject, const FVector Start, const FVector End, const FVector HalfSize, const FRotator Orientation, ETraceTypeQuery TraceChannel, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, TArray<FHitResult>& OutHits, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName BoxTraceMultiName(TEXT("BoxTraceMulti"));
+	static const FName BoxTraceMultiName("BoxTraceMulti");
 	FCollisionQueryParams Params = ConfigureCollisionParams(BoxTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -1945,7 +1969,7 @@ bool UKismetSystemLibrary::SphereTraceSingle(const UObject* WorldContextObject, 
 {
 	ECollisionChannel CollisionChannel = UEngineTypes::ConvertToCollisionChannel(TraceChannel);
 
-	static const FName SphereTraceSingleName(TEXT("SphereTraceSingle"));
+	static const FName SphereTraceSingleName("SphereTraceSingle");
 	FCollisionQueryParams Params = ConfigureCollisionParams(SphereTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -1962,7 +1986,7 @@ bool UKismetSystemLibrary::SphereTraceMulti(const UObject* WorldContextObject, c
 {
 	ECollisionChannel CollisionChannel = UEngineTypes::ConvertToCollisionChannel(TraceChannel);
 
-	static const FName SphereTraceMultiName(TEXT("SphereTraceMulti"));
+	static const FName SphereTraceMultiName("SphereTraceMulti");
 	FCollisionQueryParams Params = ConfigureCollisionParams(SphereTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -1979,7 +2003,7 @@ bool UKismetSystemLibrary::CapsuleTraceSingle(const UObject* WorldContextObject,
 {
 	ECollisionChannel CollisionChannel = UEngineTypes::ConvertToCollisionChannel(TraceChannel);
 
-	static const FName CapsuleTraceSingleName(TEXT("CapsuleTraceSingle"));
+	static const FName CapsuleTraceSingleName("CapsuleTraceSingle");
 	FCollisionQueryParams Params = ConfigureCollisionParams(CapsuleTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -1997,7 +2021,7 @@ bool UKismetSystemLibrary::CapsuleTraceMulti(const UObject* WorldContextObject, 
 {
 	ECollisionChannel CollisionChannel = UEngineTypes::ConvertToCollisionChannel(TraceChannel);
 
-	static const FName CapsuleTraceMultiName(TEXT("CapsuleTraceMulti"));
+	static const FName CapsuleTraceMultiName("CapsuleTraceMulti");
 	FCollisionQueryParams Params = ConfigureCollisionParams(CapsuleTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -2013,13 +2037,13 @@ bool UKismetSystemLibrary::CapsuleTraceMulti(const UObject* WorldContextObject, 
 /** Object Query functions **/
 bool UKismetSystemLibrary::LineTraceSingleForObjects(const UObject* WorldContextObject, const FVector Start, const FVector End, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, FHitResult& OutHit, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName LineTraceSingleName(TEXT("LineTraceSingleForObjects"));
+	static const FName LineTraceSingleName("LineTraceSingleForObjects");
 	FCollisionQueryParams Params = ConfigureCollisionParams(LineTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	FCollisionObjectQueryParams ObjectParams = ConfigureCollisionObjectParams(ObjectTypes);
 	if (ObjectParams.IsValid() == false)
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, TEXT("Invalid object types"));
+		UE_LOGF(LogBlueprintUserMessages, Warning, "Invalid object types");
 		return false;
 	}
 
@@ -2035,13 +2059,13 @@ bool UKismetSystemLibrary::LineTraceSingleForObjects(const UObject* WorldContext
 
 bool UKismetSystemLibrary::LineTraceMultiForObjects(const UObject* WorldContextObject, const FVector Start, const FVector End, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, TArray<FHitResult>& OutHits, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName LineTraceMultiName(TEXT("LineTraceMultiForObjects"));
+	static const FName LineTraceMultiName("LineTraceMultiForObjects");
 	FCollisionQueryParams Params = ConfigureCollisionParams(LineTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	FCollisionObjectQueryParams ObjectParams = ConfigureCollisionObjectParams(ObjectTypes);
 	if (ObjectParams.IsValid() == false)
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, TEXT("Invalid object types"));
+		UE_LOGF(LogBlueprintUserMessages, Warning, "Invalid object types");
 		return false;
 	}
 
@@ -2057,13 +2081,13 @@ bool UKismetSystemLibrary::LineTraceMultiForObjects(const UObject* WorldContextO
 
 bool UKismetSystemLibrary::SphereTraceSingleForObjects(const UObject* WorldContextObject, const FVector Start, const FVector End, float Radius, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, FHitResult& OutHit, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName SphereTraceSingleName(TEXT("SphereTraceSingleForObjects"));
+	static const FName SphereTraceSingleName("SphereTraceSingleForObjects");
 	FCollisionQueryParams Params = ConfigureCollisionParams(SphereTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	FCollisionObjectQueryParams ObjectParams = ConfigureCollisionObjectParams(ObjectTypes);
 	if (ObjectParams.IsValid() == false)
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, TEXT("Invalid object types"));
+		UE_LOGF(LogBlueprintUserMessages, Warning, "Invalid object types");
 		return false;
 	}
 
@@ -2079,13 +2103,13 @@ bool UKismetSystemLibrary::SphereTraceSingleForObjects(const UObject* WorldConte
 
 bool UKismetSystemLibrary::SphereTraceMultiForObjects(const UObject* WorldContextObject, const FVector Start, const FVector End, float Radius, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, TArray<FHitResult>& OutHits, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName SphereTraceMultiName(TEXT("SphereTraceMultiForObjects"));
+	static const FName SphereTraceMultiName("SphereTraceMultiForObjects");
 	FCollisionQueryParams Params = ConfigureCollisionParams(SphereTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	FCollisionObjectQueryParams ObjectParams = ConfigureCollisionObjectParams(ObjectTypes);
 	if (ObjectParams.IsValid() == false)
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, TEXT("Invalid object types"));
+		UE_LOGF(LogBlueprintUserMessages, Warning, "Invalid object types");
 		return false;
 	}
 
@@ -2101,7 +2125,7 @@ bool UKismetSystemLibrary::SphereTraceMultiForObjects(const UObject* WorldContex
 
 bool UKismetSystemLibrary::BoxTraceSingleForObjects(const UObject* WorldContextObject, const FVector Start, const FVector End, const FVector HalfSize, const FRotator Orientation, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, FHitResult& OutHit, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName BoxTraceSingleName(TEXT("BoxTraceSingleForObjects"));
+	static const FName BoxTraceSingleName("BoxTraceSingleForObjects");
 	FCollisionQueryParams Params = ConfigureCollisionParams(BoxTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	TArray<TEnumAsByte<ECollisionChannel>> CollisionObjectTraces;
@@ -2110,7 +2134,7 @@ bool UKismetSystemLibrary::BoxTraceSingleForObjects(const UObject* WorldContextO
 	FCollisionObjectQueryParams ObjectParams = ConfigureCollisionObjectParams(ObjectTypes);
 	if (ObjectParams.IsValid() == false)
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, TEXT("Invalid object types"));
+		UE_LOGF(LogBlueprintUserMessages, Warning, "Invalid object types");
 		return false;
 	}
 
@@ -2126,13 +2150,13 @@ bool UKismetSystemLibrary::BoxTraceSingleForObjects(const UObject* WorldContextO
 
 bool UKismetSystemLibrary::BoxTraceMultiForObjects(const UObject* WorldContextObject, const FVector Start, const FVector End, const FVector HalfSize, const FRotator Orientation, const TArray<TEnumAsByte<	EObjectTypeQuery> > & ObjectTypes, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, TArray<FHitResult>& OutHits, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName BoxTraceMultiName(TEXT("BoxTraceMultiForObjects"));
+	static const FName BoxTraceMultiName("BoxTraceMultiForObjects");
 	FCollisionQueryParams Params = ConfigureCollisionParams(BoxTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	FCollisionObjectQueryParams ObjectParams = ConfigureCollisionObjectParams(ObjectTypes);
 	if (ObjectParams.IsValid() == false)
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, TEXT("Invalid object types"));
+		UE_LOGF(LogBlueprintUserMessages, Warning, "Invalid object types");
 		return false;
 	}
 
@@ -2148,13 +2172,13 @@ bool UKismetSystemLibrary::BoxTraceMultiForObjects(const UObject* WorldContextOb
 
 bool UKismetSystemLibrary::CapsuleTraceSingleForObjects(const UObject* WorldContextObject, const FVector Start, const FVector End, float Radius, float HalfHeight, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, FHitResult& OutHit, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName CapsuleTraceSingleName(TEXT("CapsuleTraceSingleForObjects"));
+	static const FName CapsuleTraceSingleName("CapsuleTraceSingleForObjects");
 	FCollisionQueryParams Params = ConfigureCollisionParams(CapsuleTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	FCollisionObjectQueryParams ObjectParams = ConfigureCollisionObjectParams(ObjectTypes);
 	if (ObjectParams.IsValid() == false)
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, TEXT("Invalid object types"));
+		UE_LOGF(LogBlueprintUserMessages, Warning, "Invalid object types");
 		return false;
 	}
 
@@ -2170,13 +2194,13 @@ bool UKismetSystemLibrary::CapsuleTraceSingleForObjects(const UObject* WorldCont
 
 bool UKismetSystemLibrary::CapsuleTraceMultiForObjects(const UObject* WorldContextObject, const FVector Start, const FVector End, float Radius, float HalfHeight, const TArray<TEnumAsByte<EObjectTypeQuery> > & ObjectTypes, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, TArray<FHitResult>& OutHits, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName CapsuleTraceMultiName(TEXT("CapsuleTraceMultiForObjects"));
+	static const FName CapsuleTraceMultiName("CapsuleTraceMultiForObjects");
 	FCollisionQueryParams Params = ConfigureCollisionParams(CapsuleTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	FCollisionObjectQueryParams ObjectParams = ConfigureCollisionObjectParams(ObjectTypes);
 	if (ObjectParams.IsValid() == false)
 	{
-		UE_LOG(LogBlueprintUserMessages, Warning, TEXT("Invalid object types"));
+		UE_LOGF(LogBlueprintUserMessages, Warning, "Invalid object types");
 		return false;
 	}
 
@@ -2193,7 +2217,7 @@ bool UKismetSystemLibrary::CapsuleTraceMultiForObjects(const UObject* WorldConte
 
 bool UKismetSystemLibrary::LineTraceSingleByProfile(const UObject* WorldContextObject, const FVector Start, const FVector End, FName ProfileName, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, FHitResult& OutHit, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName LineTraceSingleName(TEXT("LineTraceSingleByProfile"));
+	static const FName LineTraceSingleName("LineTraceSingleByProfile");
 	FCollisionQueryParams Params = ConfigureCollisionParams(LineTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -2208,7 +2232,7 @@ bool UKismetSystemLibrary::LineTraceSingleByProfile(const UObject* WorldContextO
 
 bool UKismetSystemLibrary::LineTraceMultiByProfile(const UObject* WorldContextObject, const FVector Start, const FVector End, FName ProfileName, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, TArray<FHitResult>& OutHits, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName LineTraceMultiName(TEXT("LineTraceMultiByProfile"));
+	static const FName LineTraceMultiName("LineTraceMultiByProfile");
 	FCollisionQueryParams Params = ConfigureCollisionParams(LineTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -2223,7 +2247,7 @@ bool UKismetSystemLibrary::LineTraceMultiByProfile(const UObject* WorldContextOb
 
 bool UKismetSystemLibrary::BoxTraceSingleByProfile(const UObject* WorldContextObject, const FVector Start, const FVector End, const FVector HalfSize, const FRotator Orientation, FName ProfileName, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, FHitResult& OutHit, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName BoxTraceSingleName(TEXT("BoxTraceSingleByProfile"));
+	static const FName BoxTraceSingleName("BoxTraceSingleByProfile");
 	FCollisionQueryParams Params = ConfigureCollisionParams(BoxTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -2239,7 +2263,7 @@ bool UKismetSystemLibrary::BoxTraceSingleByProfile(const UObject* WorldContextOb
 
 bool UKismetSystemLibrary::BoxTraceMultiByProfile(const UObject* WorldContextObject, const FVector Start, const FVector End, const FVector HalfSize, const FRotator Orientation, FName ProfileName, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, TArray<FHitResult>& OutHits, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName BoxTraceMultiName(TEXT("BoxTraceMultiByProfile"));
+	static const FName BoxTraceMultiName("BoxTraceMultiByProfile");
 	FCollisionQueryParams Params = ConfigureCollisionParams(BoxTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -2254,7 +2278,7 @@ bool UKismetSystemLibrary::BoxTraceMultiByProfile(const UObject* WorldContextObj
 
 bool UKismetSystemLibrary::SphereTraceSingleByProfile(const UObject* WorldContextObject, const FVector Start, const FVector End, float Radius, FName ProfileName, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, FHitResult& OutHit, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName SphereTraceSingleName(TEXT("SphereTraceSingleByProfile"));
+	static const FName SphereTraceSingleName("SphereTraceSingleByProfile");
 	FCollisionQueryParams Params = ConfigureCollisionParams(SphereTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -2269,7 +2293,7 @@ bool UKismetSystemLibrary::SphereTraceSingleByProfile(const UObject* WorldContex
 
 bool UKismetSystemLibrary::SphereTraceMultiByProfile(const UObject* WorldContextObject, const FVector Start, const FVector End, float Radius, FName ProfileName, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, TArray<FHitResult>& OutHits, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName SphereTraceMultiName(TEXT("SphereTraceMultiByProfile"));
+	static const FName SphereTraceMultiName("SphereTraceMultiByProfile");
 	FCollisionQueryParams Params = ConfigureCollisionParams(SphereTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -2284,7 +2308,7 @@ bool UKismetSystemLibrary::SphereTraceMultiByProfile(const UObject* WorldContext
 
 bool UKismetSystemLibrary::CapsuleTraceSingleByProfile(const UObject* WorldContextObject, const FVector Start, const FVector End, float Radius, float HalfHeight, FName ProfileName, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, FHitResult& OutHit, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName CapsuleTraceSingleName(TEXT("CapsuleTraceSingleByProfile"));
+	static const FName CapsuleTraceSingleName("CapsuleTraceSingleByProfile");
 	FCollisionQueryParams Params = ConfigureCollisionParams(CapsuleTraceSingleName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -2300,7 +2324,7 @@ bool UKismetSystemLibrary::CapsuleTraceSingleByProfile(const UObject* WorldConte
 
 bool UKismetSystemLibrary::CapsuleTraceMultiByProfile(const UObject* WorldContextObject, const FVector Start, const FVector End, float Radius, float HalfHeight, FName ProfileName, bool bTraceComplex, const TArray<AActor*>& ActorsToIgnore, EDrawDebugTrace::Type DrawDebugType, TArray<FHitResult>& OutHits, bool bIgnoreSelf, FLinearColor TraceColor, FLinearColor TraceHitColor, float DrawTime)
 {
-	static const FName CapsuleTraceMultiName(TEXT("CapsuleTraceMultiByProfile"));
+	static const FName CapsuleTraceMultiName("CapsuleTraceMultiByProfile");
 	FCollisionQueryParams Params = ConfigureCollisionParams(CapsuleTraceMultiName, bTraceComplex, ActorsToIgnore, bIgnoreSelf, WorldContextObject);
 
 	UWorld* World = GEngine->GetWorldFromContextObject(WorldContextObject, EGetWorldErrorMode::LogAndReturnNull);
@@ -2580,7 +2604,7 @@ void UKismetSystemLibrary::GetComponentBounds(const USceneComponent* Component, 
 		Origin = FVector::ZeroVector;
 		BoxExtent = FVector::ZeroVector;
 		SphereRadius = 0.0f;
-		UE_LOG(LogBlueprintUserMessages, Verbose, TEXT("GetComponentBounds passed a bad component"));
+		UE_LOGF(LogBlueprintUserMessages, Verbose, "GetComponentBounds passed a bad component");
 	}
 }
 
@@ -2597,7 +2621,7 @@ void UKismetSystemLibrary::GetActorBounds(const AActor* Actor, FVector& Origin, 
 	{
 		Origin = FVector::ZeroVector;
 		BoxExtent = FVector::ZeroVector;
-		UE_LOG(LogBlueprintUserMessages, Verbose, TEXT("GetActorBounds passed a bad actor"));
+		UE_LOGF(LogBlueprintUserMessages, Verbose, "GetActorBounds passed a bad actor");
 	}
 }
 
@@ -3920,7 +3944,7 @@ FARFilter UKismetSystemLibrary::MakeARFilter(
 		{
 			FString ShortClassName = ClassName.ToString();
 			ClassPathName = UClass::TryConvertShortTypeNameToPathName<UStruct>(*ShortClassName, ELogVerbosity::Warning, TEXT("MakeARFilter should use ClassPaths, ClassNames is deprecated."));
-			UE_CLOG(ClassPathName.IsNull(), LogClass, Error, TEXT("Failed to convert short class name %s to class path name."), *ShortClassName);
+			UE_CLOGF(ClassPathName.IsNull(), LogClass, Error, "Failed to convert short class name %ls to class path name.", *ShortClassName);
 		}
 		
 		NewFilter.ClassPaths.Add(ClassPathName);
@@ -3932,7 +3956,7 @@ FARFilter UKismetSystemLibrary::MakeARFilter(
 		{
 			FString ShortClassName = RecursiveClassToExclude.ToString();
 			ClassPathName = UClass::TryConvertShortTypeNameToPathName<UStruct>(*ShortClassName, ELogVerbosity::Warning, TEXT("MakeARFilter should use RecursiveClassPathsExclusionSet, RecursiveClassesExclusionSet is deprecated."));
-			UE_CLOG(ClassPathName.IsNull(), LogClass, Error, TEXT("Failed to convert short class name %s to class path name."), *ShortClassName);
+			UE_CLOGF(ClassPathName.IsNull(), LogClass, Error, "Failed to convert short class name %ls to class path name.", *ShortClassName);
 		}
 		
 		NewFilter.RecursiveClassPathsExclusionSet.Add(ClassPathName);

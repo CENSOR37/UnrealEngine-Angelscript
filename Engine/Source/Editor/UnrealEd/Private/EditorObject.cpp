@@ -307,6 +307,12 @@ static const TCHAR* ImportProperties(
 
 	TArray<FDefinedProperty> DefinedProperties;
 
+	// Local graphs to use for subobjects that require dedicated instancing graphs.
+	TMap<UObject*, FObjectInstancingGraph> DedicatedGraphs;
+
+	// ObjectRemapper to use if none is passed in. Use TOptional to avoid heap allocations and only pay for construction/destruction if Emplace is called.
+	TOptional<TMap<FSoftObjectPath, UObject*>> ExportedPathToObjectCreated;
+
 	// Parse all objects stored in the actor.
 	// Build list of all text properties.
 	bool ImportedBrush = 0;
@@ -536,8 +542,13 @@ static const TCHAR* ImportProperties(
 				if (bUseOverrideSemantics
 					&& FOverridableManager::Get().IsEnabled(BaseTemplate))
 				{
+					if (!ObjectRemapper)
+					{
+						// When using override T3D, always map exported subobject paths so they can be resolved at redefinition time
+						ObjectRemapper = &ExportedPathToObjectCreated.Emplace();
+					}
+
 					FSoftObjectPath ExportedObjectPath(ExportedObjectFullName);
-					checkf(ObjectRemapper, TEXT("Object remapper expected to be non-NULL when importing with override semantics."));
 					if (!ensureMsgf(bExportPath, TEXT("Subobject redefinition is missing the object's export path while importing it.")))
 					{
 						// Fall back to the resolved subobject, however its path can differ from the exported path that it was mapped
@@ -552,9 +563,22 @@ static const TCHAR* ImportProperties(
 					}
 				}
 
+				FObjectInstancingGraph* InstanceGraphToUse = DedicatedGraphs.Find(BaseTemplate);
+				if (!InstanceGraphToUse)
+				{
+					if (FOverridableSerializationLogic::ShouldUseDedicatedInstancingGraph(BaseTemplate))
+					{
+						InstanceGraphToUse = &DedicatedGraphs.Emplace(BaseTemplate, FObjectInstancingGraph(BaseTemplate));
+					}
+					else
+					{
+						InstanceGraphToUse = &InstanceGraph;
+					}
+				}
+
 				// since we're redefining an object in the same text block, only need to import properties again
 				SourceText = ImportObjectProperties( (uint8*)BaseTemplate, SourceText, TemplateClass, SubobjectRoot, BaseTemplate,
-													Warn, Depth + 1, ContextSupplier ? ContextSupplier->CurrentLine : 0, &InstanceGraph, ObjectRemapper );
+													Warn, Depth + 1, ContextSupplier ? ContextSupplier->CurrentLine : 0, InstanceGraphToUse, ObjectRemapper );
 
 				// If the object import fails, early out and stop parsing.
 				if (SourceText == nullptr)
@@ -711,7 +735,7 @@ static const TCHAR* ImportProperties(
 						}
 						else
 						{
-							UE_LOG(LogEditorObject, Log, TEXT("Could not reuse component instance %s, name clash?"), *ComponentTemplate->GetFullName());
+							UE_LOGF(LogEditorObject, Log, "Could not reuse component instance %ls, name clash?", *ComponentTemplate->GetFullName());
 							ComponentTemplate->Rename(nullptr, nullptr, REN_DontCreateRedirectors); // just abandon the existing component, we are going to create
 							OldComponent = ComponentTemplate;
 						}
@@ -721,9 +745,12 @@ static const TCHAR* ImportProperties(
 					}
 				}
 
-
+				FObjectInstancingGraph* InstanceGraphToUse = &InstanceGraph;
 				if (!ComponentTemplate)
 				{
+					bool bUseDedicatedInstancingGraph = FOverridableSerializationLogic::ShouldUseDedicatedInstancingGraphForNewObject(TemplateClass, NewFlags, Archetype, bOverrideT3DSupported && OverriddenOperation);
+					
+					FObjectInstancingGraph TempGraph;
 					ComponentTemplate = NewObject<UObject>(
 						SubobjectOuter,
 						TemplateClass,
@@ -731,11 +758,30 @@ static const TCHAR* ImportProperties(
 						NewFlags,
 						Archetype,
 						!!SubobjectOuter,
-						&InstanceGraph
+						bUseDedicatedInstancingGraph ? &TempGraph : &InstanceGraph
 						);
+
+					if (bUseDedicatedInstancingGraph)
+					{
+						if (!TempGraph.HasDestinationRoot())
+						{
+							TempGraph.SetDestinationRoot(ComponentTemplate);
+						}
+
+						InstanceGraphToUse = &DedicatedGraphs.Emplace(ComponentTemplate, MoveTemp(TempGraph));
+					}
 				}
 				else
 				{
+					if (FObjectInstancingGraph* DedicatedGraph = DedicatedGraphs.Find(ComponentTemplate))
+					{
+						InstanceGraphToUse = DedicatedGraph;
+					}
+					else if (FOverridableSerializationLogic::ShouldUseDedicatedInstancingGraph(ComponentTemplate, bOverrideT3DSupported && OverriddenOperation))
+					{
+						InstanceGraphToUse = &DedicatedGraphs.Emplace(ComponentTemplate, FObjectInstancingGraph(ComponentTemplate));
+					}
+
 					// We do not want to set RF_Transactional for construction script created components, so we have to monkey with things here
 					if (NewFlags & RF_Transactional)
 					{
@@ -771,7 +817,7 @@ static const TCHAR* ImportProperties(
 				// Notes:
 				//	- It is ok if the archetype is NULL. Including it avoids a redundant GetArchetype() call when it has already been set.
 				//	- It is safe to assume that we're always inside a root object scope here, because we're importing a Begin Object block.
-				InstanceGraph.AddNewInstance(ComponentTemplate, Archetype);
+				InstanceGraphToUse->AddNewInstance(ComponentTemplate, Archetype);
 
 				// replace all properties in this subobject outer' class that point to the original subobject with the new subobject
 				TMap<UObject*, UObject*> ReplacementMap;
@@ -815,7 +861,7 @@ static const TCHAR* ImportProperties(
 					Warn, 
 					Depth+1,
 					ContextSupplier ? ContextSupplier->CurrentLine : 0,
-					&InstanceGraph,
+					InstanceGraphToUse,
 					ObjectRemapper
 					);
 
@@ -916,37 +962,19 @@ const TCHAR* ImportObjectProperties( FImportObjectParams& InParams )
 		InParams.SubobjectOuter->PreEditChange(NULL);
 	}
 
-	// When importing hierarchies of objects with instanced sub-objects we don't want to use the
-	// instancing graph of our outer objects since we need our dedicated instances.
-	// For example:
-	//
-	//	A_CDO { SubObj }
-	//	PastedObj { A_1{ SubObj_1 } A_2{ SubObj_1 } }
-	//
-	//	by sharing the instancing graph, we end up with both SubObj_1 being the same pointer
-	//	by using a dedicated instancing graph, both SubObj_1 are newly created object pointer 
-	//
-	// Ideally this rule should be applied more widely but for now we limit it to the Prefabs
-	// which is identified by using overridable serialization.
-	const bool bShouldUseDedicatedInstancingGraph = FOverridableManager::Get().IsEnabled(InParams.SubobjectRoot);
 	FObjectInstancingGraph TempGraph;
-	FObjectInstancingGraph& InstanceGraph = InParams.InInstanceGraph && !bShouldUseDedicatedInstancingGraph ? *InParams.InInstanceGraph : TempGraph;
+	FObjectInstancingGraph& InstanceGraph = InParams.InInstanceGraph ? *InParams.InInstanceGraph : TempGraph;
+	if ( InParams.SubobjectRoot && InParams.SubobjectRoot != UObject::StaticClass()->GetDefaultObject() )
+	{
+		InstanceGraph.SetDestinationRoot(InParams.SubobjectRoot);
+	}
 
 	// Use TOptional to avoid heap allocations and only pay for construction/destruction if Emplace is called.
 	TOptional<TMap<FSoftObjectPath, UObject*>> ExportedPathToObjectCreated;
-	if (bShouldUseDedicatedInstancingGraph)
+	if (!InParams.ObjectRemapper && FOverridableManager::Get().IsEnabled(InParams.SubobjectOuter))
 	{
-		InstanceGraph.SetDestinationRoot(InParams.SubobjectOuter);
-
 		// When using override T3D, always map exported subobject paths so they can be resolved at redefinition time
-		if (!InParams.ObjectRemapper)
-		{
-			InParams.ObjectRemapper = &ExportedPathToObjectCreated.Emplace();
-		}
-	}
-	else if ( InParams.SubobjectRoot && InParams.SubobjectRoot != UObject::StaticClass()->GetDefaultObject() )
-	{
-		InstanceGraph.SetDestinationRoot(InParams.SubobjectRoot);
+		InParams.ObjectRemapper = &ExportedPathToObjectCreated.Emplace();
 	}
 
 	// Parse the object properties.
@@ -1002,6 +1030,8 @@ const TCHAR* ImportObjectProperties( FImportObjectParams& InParams )
 		InParams.ObjectRemapper = nullptr;
 	}
 
+	// Suppress clang analyzer false positive about InParams.ObjectRemapper retaining reference to ExportedPathToObjectCreated
+	UE_CLANG_SUPPRESS
 	return NewSourceText;
 }
 
@@ -1123,6 +1153,9 @@ static const TCHAR* ImportCreateSubObjectsStep(
 	const TCHAR* EndOfSourceText = SourceText.GetData() + SourceText.Len();
 
 	FString StrLine;
+
+	// Local graphs to use for subobjects that require dedicated instancing graphs.
+	TMap<UObject*, FObjectInstancingGraph> DedicatedGraphs;
 
 	// Parse all objects stored in the actor.
 	// Build list of all text properties.
@@ -1247,6 +1280,19 @@ static const TCHAR* ImportCreateSubObjectsStep(
 			checkSlow(TemplateClass != nullptr);
 			if (bRedefiningSubobject)
 			{
+				FObjectInstancingGraph* InstanceGraphToUse = DedicatedGraphs.Find(BaseTemplate);
+				if (!InstanceGraphToUse)
+				{
+					if (FOverridableSerializationLogic::ShouldUseDedicatedInstancingGraph(BaseTemplate))
+					{
+						InstanceGraphToUse = &DedicatedGraphs.Emplace(BaseTemplate, FObjectInstancingGraph(BaseTemplate));
+					}
+					else
+					{
+						InstanceGraphToUse = &InstanceGraph;
+					}
+				}
+				
 				// Simply recreate any missing sub object
 				FMultiStepsImportObjectParams Params;
 				Params.SourceText = FStringView(CurrentSourceText, SourceText.Len() - (CurrentSourceText - SourceText.GetData()));
@@ -1256,7 +1302,7 @@ static const TCHAR* ImportCreateSubObjectsStep(
 				Params.Warn = Warn;
 				Params.Depth = Depth + 1;
 				Params.LineNumber = ContextSupplier ? ContextSupplier->CurrentLine : 0;
-				Params.InInstanceGraph = &InstanceGraph;
+				Params.InInstanceGraph = InstanceGraphToUse;
 				Params.ObjectRemapper = ObjectRemapper;
 
 				CurrentSourceText = ImportCreateObjectsStep(Params);
@@ -1361,15 +1407,19 @@ static const TCHAR* ImportCreateSubObjectsStep(
 
 					if (!bIsOkToReuse)
 					{
-						UE_LOG(LogEditorObject, Log, TEXT("Could not reuse component instance %s, name clash?"), *ComponentTemplate->GetFullName());
+						UE_LOGF(LogEditorObject, Log, "Could not reuse component instance %ls, name clash?", *ComponentTemplate->GetFullName());
 						ComponentTemplate->Rename(nullptr, nullptr, REN_DontCreateRedirectors); // just abandon the existing component, we are going to create
 						OldComponent = ComponentTemplate;
 						ComponentTemplate = nullptr;
 					}
 				}
 				
+				FObjectInstancingGraph* InstanceGraphToUse = &InstanceGraph;
 				if (!ComponentTemplate)
 				{
+					bool bUseDedicatedInstancingGraph = FOverridableSerializationLogic::ShouldUseDedicatedInstancingGraphForNewObject(TemplateClass, NewFlags, Archetype, bOverrideT3DSupported && OverriddenOperation);
+					
+					FObjectInstancingGraph TempGraph;
 					ComponentTemplate = NewObject<UObject>(
 						SubobjectOuter,
 						TemplateClass,
@@ -1377,8 +1427,18 @@ static const TCHAR* ImportCreateSubObjectsStep(
 						NewFlags,
 						Archetype,
 						!!SubobjectOuter,
-						&InstanceGraph
+						bUseDedicatedInstancingGraph ? &TempGraph : &InstanceGraph
 						);
+
+					if (bUseDedicatedInstancingGraph)
+					{
+						if (!TempGraph.HasDestinationRoot())
+						{
+							TempGraph.SetDestinationRoot(ComponentTemplate);
+						}
+
+						InstanceGraphToUse = &DedicatedGraphs.Emplace(ComponentTemplate, MoveTemp(TempGraph));
+					}
 
 					if (!ExportedObjectFullName.IsEmpty() && ObjectRemapper)
 					{
@@ -1387,6 +1447,15 @@ static const TCHAR* ImportCreateSubObjectsStep(
 				}
 				else
 				{
+					if (FObjectInstancingGraph* DedicatedGraph = DedicatedGraphs.Find(ComponentTemplate))
+					{
+						InstanceGraphToUse = DedicatedGraph;
+					}
+					else if (FOverridableSerializationLogic::ShouldUseDedicatedInstancingGraph(ComponentTemplate, bOverrideT3DSupported && OverriddenOperation))
+					{
+						InstanceGraphToUse = &DedicatedGraphs.Emplace(ComponentTemplate, FObjectInstancingGraph(ComponentTemplate));
+					}
+
 					// We do not want to set RF_Transactional for construction script created components, so we have to monkey with things here
 					if (NewFlags & RF_Transactional)
 					{
@@ -1419,7 +1488,7 @@ static const TCHAR* ImportCreateSubObjectsStep(
 				// Notes:
 				//	- It is ok if the archetype is NULL. Including it avoids a redundant GetArchetype() call when it has already been set.
 				//	- It is safe to assume that we're always inside a root object scope here, because we're importing a Begin Object block.
-				InstanceGraph.AddNewInstance(ComponentTemplate, Archetype);
+				InstanceGraphToUse->AddNewInstance(ComponentTemplate, Archetype);
 
 				// replace all properties in this subobject outer' class that point to the original subobject with the new subobject
 				TMap<UObject*, UObject*> ReplacementMap;
@@ -1443,7 +1512,7 @@ static const TCHAR* ImportCreateSubObjectsStep(
 				Params.Warn = Warn;
 				Params.Depth = Depth + 1;
 				Params.LineNumber = ContextSupplier ? ContextSupplier->CurrentLine : 0;
-				Params.InInstanceGraph = &InstanceGraph;
+				Params.InInstanceGraph = InstanceGraphToUse;
 				Params.ObjectRemapper = ObjectRemapper;
 
 				if (!ExportedObjectFullName.IsEmpty() && ObjectRemapper)
@@ -1559,6 +1628,9 @@ static const TCHAR* ImportPropertiesStep(
 
 	TArray<FDefinedProperty> DefinedProperties;
 
+	// Local graphs to use for subobjects that require dedicated instancing graphs.
+	TMap<UObject*, FObjectInstancingGraph> DedicatedGraphs;
+
 	// Parse all objects stored in the actor.
 	// Build list of all text properties.
 	bool ImportedBrush = 0;
@@ -1617,6 +1689,19 @@ static const TCHAR* ImportPropertiesStep(
 
 				if (UObject* BaseTemplate = StaticFindObjectFast(UObject::StaticClass(), SubobjectOuter, TemplateName))
 				{
+					FObjectInstancingGraph* InstanceGraphToUse = DedicatedGraphs.Find(BaseTemplate);
+					if (!InstanceGraphToUse)
+					{
+						if (FOverridableSerializationLogic::ShouldUseDedicatedInstancingGraph(BaseTemplate))
+						{
+							InstanceGraphToUse = &DedicatedGraphs.Emplace(BaseTemplate, FObjectInstancingGraph(BaseTemplate));
+						}
+						else
+						{
+							InstanceGraphToUse = &InstanceGraph;
+						}
+					}
+
 					FMultiStepsImportObjectParams Params;
 					Params.DestData = static_cast<uint8*>(static_cast<void*>(BaseTemplate));
 					Params.SourceText = FStringView(CurrentSourceText, SourceText.Len() - (CurrentSourceText - SourceText.GetData()));
@@ -1626,7 +1711,7 @@ static const TCHAR* ImportPropertiesStep(
 					Params.Warn = Warn;
 					Params.Depth = Depth + 1;
 					Params.LineNumber = ContextSupplier ? ContextSupplier->CurrentLine : 0;
-					Params.InInstanceGraph = &InstanceGraph;
+					Params.InInstanceGraph = InstanceGraphToUse;
 					Params.ObjectRemapper = ObjectRemapper;
 					Params.PropertiesToSkip = PropertiesToSkip;
 

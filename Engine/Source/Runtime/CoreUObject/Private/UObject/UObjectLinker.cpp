@@ -118,8 +118,8 @@ void UObject::SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShoul
 		if (HasAnyFlags(RF_NeedLoad | RF_NeedPostLoad))
 		{
 			// AS FIX (LV): Make this a warning since it's recoverable
-			UE_CLOG(!bSilenceLogs, LogUObjectLinker, Warning,
-				TEXT("Detaching from existing linker %s while object %s needs loading (%s). Setting linker to %s. See log for more information."),
+			UE_CLOGF(!bSilenceLogs, LogUObjectLinker, Warning,
+				"Detaching from existing linker %ls while object %ls needs loading (%ls). Setting linker to %ls. See log for more information.",
 				*Existing.Linker->GetArchiveName(),
 				*GetFullName(),
 				*LexToString(GetFlags()),
@@ -137,6 +137,10 @@ void UObject::SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShoul
 		bool bIsInvalid = ExportObject.bExportLoadFailed;
 		ExportObject.ResetObject();
 		ExportObject.bExportLoadFailed = bIsInvalid;
+	}
+	else
+	{
+		bShouldDetachExisting = false; // no previous linker, we don't need to detach anything
 	}
 
 	if (Existing.Linker == LinkerLoad)
@@ -162,8 +166,8 @@ void UObject::SetLinker( FLinkerLoad* LinkerLoad, int32 LinkerIndex, bool bShoul
 #if WITH_EDITOR
 		PostLinkerChange();
 #else
-		UE_CLOG(Existing.Linker && LinkerLoad, LogUObjectLinker, Fatal,
-			TEXT("It is only legal to change linkers in the editor. Trying to change linker on %s from %s (Existing->LinkerRoot=%s) to %s (LinkerLoad->LinkerRoot=%s)"),
+		UE_CLOGF(Existing.Linker && LinkerLoad, LogUObjectLinker, Fatal,
+			"It is only legal to change linkers in the editor. Trying to change linker on %ls from %ls (Existing->LinkerRoot=%ls) to %ls (LinkerLoad->LinkerRoot=%ls)",
 			*GetFullName(),
 			*Existing.Linker->GetDebugName(),
 			*GetNameSafe(Existing.Linker->LinkerRoot),

@@ -168,7 +168,7 @@ UStruct* FFieldPath::ConvertFromFullPath(FLinkerLoad* InLinker)
 		}
 	}
 	// It's possible the full path points to a renamed asset
-	UE_CLOG(!Owner && Path.Num(), LogProperty, Verbose, TEXT("Failed resolve owner when converting from full property path \"%s\""), *PathToString(Path));
+	UE_CLOGF(!Owner && Path.Num(), LogProperty, Verbose, "Failed resolve owner when converting from full property path \"%ls\"", *PathToString(Path));
 	return Owner;
 }
 
@@ -278,7 +278,16 @@ FField* FFieldPath::TryToResolvePath(UStruct* InCurrentStruct, FFieldPath::EPath
 	if (Owner && Path.Num() > 0)
 	{
 		int32 PathIndex = Path.Num() - 1;
-		Result = FindFProperty<FField>(Owner, Path[PathIndex--]);
+		Result = FindFProperty<FField>(Owner, Path[PathIndex]);
+		if (!Result)
+		{
+			const FName RedirectedName = FProperty::FindRedirectedPropertyName(Owner, Path[PathIndex]);
+			if (!RedirectedName.IsNone())
+			{
+				Result = FindFProperty<FField>(Owner, RedirectedName);
+			}
+		}
+		PathIndex--;
 		while (Result && PathIndex >= 0)
 		{
 			// Nested property
@@ -339,7 +348,7 @@ FArchive& operator<<(FArchive& Ar, FFieldPath& InOutPropertyPath)
 			UStruct* NullOwner = nullptr;
 			Ar << EmptyPath;
 			Ar << NullOwner;
-			UE_CLOG(InOutPropertyPath.Path.Num(), LogProperty, Verbose, TEXT("Null owner but property path is not empty when saving \"%s\""), *PathToString(InOutPropertyPath.Path));
+			UE_CLOGF(InOutPropertyPath.Path.Num(), LogProperty, Verbose, "Null owner but property path is not empty when saving \"%ls\"", *PathToString(InOutPropertyPath.Path));
 		}
 		else
 		{
@@ -359,7 +368,7 @@ FArchive& operator<<(FArchive& Ar, FFieldPath& InOutPropertyPath)
 		}
 		if (Ar.CustomVer(FFortniteMainBranchObjectVersion::GUID) >= FFortniteMainBranchObjectVersion::FFieldPathOwnerSerialization || Ar.CustomVer(FReleaseObjectVersion::GUID) >= FReleaseObjectVersion::FFieldPathOwnerSerialization)
 		{
-			UStruct* SerializedOwner = InOutPropertyPath.ResolvedOwner.Get();
+			TObjectPtr<UStruct> SerializedOwner = InOutPropertyPath.ResolvedOwner.Get();
 			Ar << SerializedOwner;
 // AS FIX(josh@envarstudio.com): Invalidate cache, forcing the editor to re-evaluate the path after hot reload
 #if WITH_EDITORONLY_DATA
@@ -372,7 +381,7 @@ FArchive& operator<<(FArchive& Ar, FFieldPath& InOutPropertyPath)
 			InOutPropertyPath.ResolvedOwner = SerializedOwner;
 			if (!SerializedOwner)
 			{
-				UE_CLOG(InOutPropertyPath.Path.Num(), LogProperty, Verbose, TEXT("Serialized null owner for property \"%s\""), *PathToString(InOutPropertyPath.Path));
+				UE_CLOGF(InOutPropertyPath.Path.Num(), LogProperty, Verbose, "Serialized null owner for property \"%ls\"", *PathToString(InOutPropertyPath.Path));
 				// At this point it makes no sense to keep the remainder of the path around as it will produce unnecessary warnings
 				// Possible scenario: owning struct was not cooked or deleted and the asset was not loaded
 				InOutPropertyPath.Path.Empty();
@@ -388,7 +397,7 @@ FArchive& operator<<(FArchive& Ar, FFieldPath& InOutPropertyPath)
 
 			// This usually happens when the old path format serialized a path and then the owner struct's package got renamed or moved
 			// There's code to handle that in bot UClass and UAnimBlueprintGeneratedClass
-			UE_CLOG(!Owner, LogProperty, Verbose, TEXT("Failed to resolve property owner from Path \"%s\""), *PathToString(InOutPropertyPath.Path));
+			UE_CLOGF(!Owner, LogProperty, Verbose, "Failed to resolve property owner from Path \"%ls\"", *PathToString(InOutPropertyPath.Path));
 		}
 		else
 		{
