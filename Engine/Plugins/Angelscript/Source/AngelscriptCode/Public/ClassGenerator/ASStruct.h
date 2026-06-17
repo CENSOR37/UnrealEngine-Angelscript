@@ -21,7 +21,7 @@ public:
 
 	bool IsNameStableForNetworking() const override { return true; }
 
-        UScriptStruct * GetNewestVersion() override
+	UScriptStruct* GetNewestVersion() override
 	{
 #if !AS_CAN_HOTRELOAD
 		return this;

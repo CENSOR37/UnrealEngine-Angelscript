@@ -9,6 +9,7 @@
 #include "UObject/UObjectIterator.h"
 #include "UObject/GarbageCollection.h"
 #include "UObject/GarbageCollectionSchema.h"
+#include "StructUtils/InstancedStruct.h"
 
 #include "Misc/ScopedSlowTask.h"
 
@@ -2602,7 +2603,9 @@ void FAngelscriptClassGenerator::CreateFullReloadStruct(FModuleData& ModuleData,
 	if (ReplacedStruct)
 	{
 		FString OldClassName = FString::Printf(TEXT("%s_REPLACED_%d"), *ReplacedStruct->GetName(), UniqueCounter());
-		ReplacedStruct->Rename(*OldClassName, nullptr, REN_DontCreateRedirectors);
+
+		// Move the old struct to the transient package, which blueprint structs do to indicate they are old
+		ReplacedStruct->Rename(*OldClassName, GetTransientPackage(), REN_DontCreateRedirectors);
 	}
 
 	UASStruct* NewStruct = NewObject<UASStruct>(
@@ -4264,15 +4267,18 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 			if (UStruct* InnerStruct = Type.Type->GetUnrealStruct(Type))
 			{
 				UScriptStruct* ScriptStruct = Cast<UScriptStruct>(InnerStruct);
-				if (ScriptStruct == nullptr || (ScriptStruct->StructFlags & STRUCT_Atomic) == 0)
+				if (ScriptStruct != FInstancedStruct::StaticStruct())
 				{
-					FLocalPropertyContext InnerContext;
-					InnerContext.BaseOffset = Offset + BaseOffset;
-					InnerContext.UnrealStruct = InnerStruct;
-					InnerContext.NamePrefix = NamePrefix + Name + TEXT(";");
+					if (ScriptStruct == nullptr || (ScriptStruct->StructFlags & STRUCT_Atomic) == 0)
+					{
+						FLocalPropertyContext InnerContext;
+						InnerContext.BaseOffset = Offset + BaseOffset;
+						InnerContext.UnrealStruct = InnerStruct;
+						InnerContext.NamePrefix = NamePrefix + Name + TEXT(";");
 
-					InnerContext.Resolve(Properties);
-					return;
+						InnerContext.Resolve(Properties);
+						return;
+					}
 				}
 			}
 

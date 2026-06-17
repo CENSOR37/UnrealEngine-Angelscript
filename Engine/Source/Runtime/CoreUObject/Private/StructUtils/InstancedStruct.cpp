@@ -227,8 +227,42 @@ bool FInstancedStruct::Serialize(FArchive& Ar, UStruct* DefaultsStruct, const vo
 	}
 	else if (Ar.IsCountingMemory() || Ar.IsModifyingWeakAndStrongReferences() || Ar.IsObjectReferenceCollector())
 	{
+// AS FIX (LV): When hotreload reference replacement updates the script struct, update the data as well
 		// Report type
+		UScriptStruct* PrevScriptStruct = (UScriptStruct*)ScriptStruct.Get();
 		Ar << ScriptStruct;
+
+#if WITH_EDITOR
+		if (ScriptStruct != PrevScriptStruct
+			&& PrevScriptStruct != nullptr
+			&& ScriptStruct != nullptr
+			&& ((UScriptStruct*)PrevScriptStruct)->GetNewestVersion() == ScriptStruct
+			&& GetMutableMemory() != nullptr)
+		{
+			UScriptStruct* NewScriptStruct = (UScriptStruct*)ScriptStruct.Get();
+
+			TArray<uint8> Data;
+
+			// Save the struct data from the old struct
+			FMemoryWriter Writer(Data);
+			FObjectAndNameAsStringProxyArchive WriterProxy(Writer, /*bInLoadIfFindFails*/true);
+			PrevScriptStruct->SerializeItem(WriterProxy, GetMutableMemory(), /* Defaults */ nullptr);
+
+			// Destroy the struct data with the old struct's destructor
+			ScriptStruct = PrevScriptStruct;
+			Reset();
+
+			// Re-initialize the struct data with the new struct's constructor
+			InitializeAs(NewScriptStruct);
+
+			// Load the struct data we saved before
+			FMemoryReader Reader(Data);
+			FObjectAndNameAsStringProxyArchive ReaderProxy(Reader, /*bInLoadIfFindFails*/true);
+			NewScriptStruct->SerializeItem(ReaderProxy, GetMutableMemory(), /* Defaults */ nullptr);
+		}
+#endif
+// END AS FIX
+
 	
 		// Report value
 		if (ScriptStruct != nullptr && ensureMsgf(GetMutableMemory() != nullptr, TEXT("A valid script struct should always have allocated memory")))

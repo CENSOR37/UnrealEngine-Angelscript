@@ -1932,10 +1932,35 @@ void FBlueprintCompileReinstancer::ReplaceInstancesOfClass(UClass* OldClass, UCl
 	ReplaceInstancesOfClass_Inner(OldToNewClassMap, Params);
 }
 
+// AS FIX(LV): Do reference replacement on structs in the same pass as classes
+UNREALED_API TMap<UObject*, UObject*> GAngelscriptAdditionalReplacementObjects;
+// END AS FIX
+
 void FBlueprintCompileReinstancer::BatchReplaceInstancesOfClass(const TMap<UClass*, UClass*>& InOldToNewClassMap, const FReplaceInstancesOfClassParameters& Params)
 {
 	if (InOldToNewClassMap.Num() == 0)
 	{
+// HAZE FIX(LV): If we're not reinstancing any classes, but we have additional replacement objects, handle that reference replacement
+		if (Params.bReplaceClassReferences && !GAngelscriptAdditionalReplacementObjects.IsEmpty())
+		{
+			TArray<UObject*> SourceObjects;
+			TMap<UObject*, UObject*> OldToNewInstanceMap;
+			TSet<UObject*> ObjectsThatShouldUseOldStuff;
+			TArray<UObject*> ObjectsToReplace;
+			TMap<FSoftObjectPath, UObject*> ReinstancedObjectsWeakReferenceMap;
+
+			for (TPair<UObject*, UObject*> AdditionalReplace : GAngelscriptAdditionalReplacementObjects)
+			{
+				OldToNewInstanceMap.Add(AdditionalReplace.Key, AdditionalReplace.Value);
+				SourceObjects.Add(AdditionalReplace.Key);
+			}
+
+			UE::Private::FReplaceReferenceHelper::FindAndReplaceReferences(
+				SourceObjects, &ObjectsThatShouldUseOldStuff,
+				ObjectsToReplace, OldToNewInstanceMap, ReinstancedObjectsWeakReferenceMap);
+		}
+// END HAZE FIX
+
 		return;
 	}
 
@@ -2622,10 +2647,6 @@ static void ReplaceActorHelper(AActor* OldActor, UClass* OldClass, UObject*& New
 
 	OldToNewInstanceMap.Add(OldActor, NewActor);
 }
-
-// AS FIX(LV): Do reference replacement on structs in the same pass as classes
-UNREALED_API TMap<UObject*, UObject*> GAngelscriptAdditionalReplacementObjects;
-// END AS FIX
 
 void FBlueprintCompileReinstancer::ReplaceInstancesOfClass_Inner(const TMap<UClass*, UClass*>& InOldToNewClassMap, const FReplaceInstancesOfClassParameters& Params)
 {

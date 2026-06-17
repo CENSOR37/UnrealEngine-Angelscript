@@ -157,6 +157,13 @@ public:
 	/** Update the struct hierarchy if it is pending a refresh */
 	void UpdateStructHierarchy();
 
+// AS FIX(LV): Refresh the struct hierarchy when an AS struct is reloaded
+	void AS_RefreshStructHierarchy()
+	{
+		DirtyStructHierarchy();
+	}
+// END AS FIX
+
 private:
 	/** Dirty the struct hierarchy so it will be rebuilt on the next call to UpdateStructHierarchy */
 	void DirtyStructHierarchy();
@@ -2048,5 +2055,13 @@ bool SStructViewer::IsShowingInternalStructs() const
 	}
 	return IsToggleShowInternalStructsAllowed() && GetDefault<UStructViewerSettings>()->DisplayInternalStructs;
 }
+
+// AS FIX(LV): Refresh the struct hierarchy when an AS struct is reloaded
+void STRUCTVIEWER_API AS_RefreshStructHierarchy()
+{
+	if (FStructHierarchy* StructHierarchy = FStructHierarchy::GetPtr())
+		StructHierarchy->AS_RefreshStructHierarchy();
+}
+// END AS FIX
 
 #undef LOCTEXT_NAMESPACE

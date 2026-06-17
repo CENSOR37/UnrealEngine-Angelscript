@@ -418,6 +418,13 @@ void FClassReloadHelper::FReloadState::PerformReinstance()
 		IPlacementModeModule::Get().OnAllPlaceableAssetsChanged().Broadcast();
 		IPlacementModeModule::Get().OnPlaceableItemFilteringChanged().Broadcast();
 	}
+
+	// Refresh struct hierarchy dropdowns if any structs were reloaded
+	if (!ReloadStructs.IsEmpty())
+	{
+		extern STRUCTVIEWER_API void AS_RefreshStructHierarchy();
+		AS_RefreshStructHierarchy();
+	}
 }
 
 void FClassReloadHelper::HandleObjectReinstancing(const TMap<UObject*, UObject*>& ReinstancedObjects)
