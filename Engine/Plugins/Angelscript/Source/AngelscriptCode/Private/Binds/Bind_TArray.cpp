@@ -1089,7 +1089,7 @@ int32 FArrayOperations::Remove(FScriptArray& Arr, asCObjectType* Meta, void* Val
 	return NumRemoved;
 }
 
-int32 FArrayOperations::RemoveSingleSwap(FScriptArray& Arr, asCObjectType* Meta, void* Value)
+int32 FArrayOperations::RemoveSingleSwap(FScriptArray& Arr, asCObjectType* Meta, void* Value, bool bAllowShrinking)
 {
 #if AS_ITERATOR_DEBUGGING
 	if (!CheckArrayIteratorDebug(Arr))
@@ -1117,14 +1117,14 @@ int32 FArrayOperations::RemoveSingleSwap(FScriptArray& Arr, asCObjectType* Meta,
 			int32 SwapWith = Arr.Num() - 1;
 			if (SwapWith != i)
 				FMemory::Memcpy(Ops->Get(Arr, i), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
-			Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
+			Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 			return 1;
 		}
 	}
 	return 0;
 }
 
-int32 FArrayOperations::RemoveSwap(FScriptArray& Arr, asCObjectType* Meta, void* Value)
+int32 FArrayOperations::RemoveSwap(FScriptArray& Arr, asCObjectType* Meta, void* Value, bool bAllowShrinking)
 {
 #if AS_ITERATOR_DEBUGGING
 	if (!CheckArrayIteratorDebug(Arr))
@@ -1156,7 +1156,7 @@ int32 FArrayOperations::RemoveSwap(FScriptArray& Arr, asCObjectType* Meta, void*
 			int32 SwapWith = Arr.Num() - 1;
 			if (SwapWith != i)
 				FMemory::Memcpy(Ops->Get(Arr, i), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
-			Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
+			Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 
 			Num--;
 			i--;
@@ -1193,7 +1193,7 @@ void FArrayOperations::RemoveAt(FScriptArray& Arr, asCObjectType* Meta, int32 In
 	Arr.Remove(Index, 1, Ops->NumBytesPerElement, Ops->Alignment);
 }
 
-void FArrayOperations::RemoveAtSwap(FScriptArray& Arr, asCObjectType* Meta, int32 Index)
+void FArrayOperations::RemoveAtSwap(FScriptArray& Arr, asCObjectType* Meta, int32 Index, bool bAllowShrinking)
 {
 #if AS_ITERATOR_DEBUGGING
 	if (!CheckArrayIteratorDebug(Arr))
@@ -1220,7 +1220,7 @@ void FArrayOperations::RemoveAtSwap(FScriptArray& Arr, asCObjectType* Meta, int3
 	int32 SwapWith = Arr.Num() - 1;
 	if (SwapWith != Index)
 		FMemory::Memcpy(Ops->Get(Arr, Index), Ops->Get(Arr, SwapWith), Ops->NumBytesPerElement);
-	Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment);
+	Arr.Remove(SwapWith, 1, Ops->NumBytesPerElement, Ops->Alignment, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 }
 
 void FArrayOperations::Sort(FScriptArray& Arr, asCObjectType* Meta, bool bDescendingOrder)
@@ -1441,11 +1441,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::Remove", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("int RemoveSingleSwap(const T&in if_handle_then_const Value)", FUNC_NOJIT(FArrayOperations::RemoveSingleSwap));
+	TArray_.Method("int RemoveSingleSwap(const T&in if_handle_then_const Value, bool bAllowShrinking = true)", FUNC_NOJIT(FArrayOperations::RemoveSingleSwap));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::RemoveSingleSwap", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	
-	TArray_.Method("int RemoveSwap(const T&in if_handle_then_const Value)", FUNC_NOJIT(FArrayOperations::RemoveSwap));
+	TArray_.Method("int RemoveSwap(const T&in if_handle_then_const Value, bool bAllowShrinking = true)", FUNC_NOJIT(FArrayOperations::RemoveSwap));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::RemoveSwap", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
@@ -1453,7 +1453,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::RemoveAt", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	TArray_.Method("void RemoveAtSwap(int32 __any_implicit_integer Index)", FUNC_NOJIT(FArrayOperations::RemoveAtSwap));
+	TArray_.Method("void RemoveAtSwap(int32 __any_implicit_integer Index, bool bAllowShrinking = true)", FUNC_NOJIT(FArrayOperations::RemoveAtSwap));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::RemoveAtSwap", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 

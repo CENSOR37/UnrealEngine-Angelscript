@@ -245,10 +245,10 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	static void Copy(FScriptArray& Arr, asCObjectType* Meta, FScriptArray& SourceArray, int32 SourceIndex, int32 Count, int32 TargetIndex);
 	static int32 RemoveSingle(FScriptArray& Arr, asCObjectType* Meta, void* Value);
 	static int32 Remove(FScriptArray& Arr, asCObjectType* Meta, void* Value);
-	static int32 RemoveSingleSwap(FScriptArray& Arr, asCObjectType* Meta, void* Value);
-	static int32 RemoveSwap(FScriptArray& Arr, asCObjectType* Meta, void* Value);
+	static int32 RemoveSingleSwap(FScriptArray& Arr, asCObjectType* Meta, void* Value, bool bAllowShrinking);
+	static int32 RemoveSwap(FScriptArray& Arr, asCObjectType* Meta, void* Value, bool bAllowShrinking);
 	static void RemoveAt(FScriptArray& Arr, asCObjectType* Meta, int32 Index);
-	static void RemoveAtSwap(FScriptArray& Arr, asCObjectType* Meta, int32 Index);
+	static void RemoveAtSwap(FScriptArray& Arr, asCObjectType* Meta, int32 Index, bool bAllowShrinking);
 	static void Sort(FScriptArray& Arr, asCObjectType* Meta, bool bDescendingOrder);
 	static void Shrink(FScriptArray& Arr, asCObjectType* Meta);
 
@@ -352,15 +352,15 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	}
 
 	template<typename T>
-	static int32 RemoveSingleSwap_Template(TArray<T>& Arr, void* Value)
+	static int32 RemoveSingleSwap_Template(TArray<T>& Arr, void* Value, bool bAllowShrinking)
 	{
-		return Arr.RemoveSingleSwap(*(T*)Value);
+		return Arr.RemoveSingleSwap(*(T*)Value, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
 
 	template<typename T>
-	static int32 RemoveSwap_Template(TArray<T>& Arr, void* Value)
+	static int32 RemoveSwap_Template(TArray<T>& Arr, void* Value, bool bAllowShrinking)
 	{
-		return Arr.RemoveSwap(*(T*)Value);
+		return Arr.RemoveSwap(*(T*)Value, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
 
 	template<typename T>
@@ -376,7 +376,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 	}
 
 	template<typename T>
-	static void RemoveAtSwap_Template(TArray<T>& Arr, int32 Index)
+	static void RemoveAtSwap_Template(TArray<T>& Arr, int32 Index, bool bAllowShrinking)
 	{
 		if (!IsValidIndex((FScriptArray&)Arr, Index))
 		{
@@ -384,7 +384,7 @@ struct ANGELSCRIPTCODE_API FArrayOperations
 			return;
 		}
 
-		Arr.RemoveAtSwap(Index);
+		Arr.RemoveAtSwap(Index, bAllowShrinking ? EAllowShrinking::Yes : EAllowShrinking::No);
 	}
 
 	template<typename T>
