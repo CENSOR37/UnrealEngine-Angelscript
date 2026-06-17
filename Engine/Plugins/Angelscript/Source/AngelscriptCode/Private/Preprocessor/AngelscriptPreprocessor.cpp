@@ -2028,6 +2028,7 @@ FString FAngelscriptPreprocessor::ParseFormatExpression(FFile& File, const FStri
 
 static FName PP_NAME_HideCategories("HideCategories");
 static FName PP_NAME_ComponentWrapperClass("ComponentWrapperClass");
+static FName PP_NAME_Placeable("Placeable");
 static FName PP_NAME_NotPlaceable("NotPlaceable");
 static FName PP_NAME_NotBlueprintable("NotBlueprintable");
 static FName PP_NAME_Blueprintable("Blueprintable");
@@ -2064,6 +2065,10 @@ void FAngelscriptPreprocessor::ProcessClassMacro(FFile& File, FChunk& Chunk, FMa
 		if (Spec.Name == PP_NAME_NotPlaceable)
 		{
 			ClassDesc->bPlaceable = false;
+		}
+		else if (Spec.Name == PP_NAME_Placeable)
+		{
+			ClassDesc->bPlaceable = true;
 		}
 		else if (Spec.Name == PP_NAME_NotBlueprintable)
 		{

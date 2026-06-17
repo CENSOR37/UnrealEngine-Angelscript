@@ -372,9 +372,10 @@ struct FAngelscriptPrecompiledClass
 	bool bDefaultToInstanced;
 	bool bEditInlineNew;
 	bool bIsDeprecatedClass;
+	bool bPlaceableOverride;
+	bool bPlaceable;
 	FStringInArchive ConfigName;
 	FStringInArchive StaticClassGlobalVariableName;
-	bool bPlaceable;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaSpec;
 	TArray<FStringInArchive, TPrecompiledAllocator<>> MetaValues;
 	FStringInArchive ComposeOntoClassName;
@@ -411,9 +412,10 @@ struct FAngelscriptPrecompiledClass
 			Ar << Data.bDefaultToInstanced;
 			Ar << Data.bEditInlineNew;
 			Ar << Data.bIsDeprecatedClass;
+			Ar << Data.bPlaceableOverride;
+			Ar << Data.bPlaceable;
 			Ar << Data.ConfigName;
 			Ar << Data.StaticClassGlobalVariableName;
-			Ar << Data.bPlaceable;
 			Ar << Data.MetaSpec;
 			Ar << Data.MetaValues;
 			Ar << Data.ComposeOntoClassName;

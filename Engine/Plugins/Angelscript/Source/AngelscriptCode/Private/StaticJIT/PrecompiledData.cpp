@@ -833,7 +833,8 @@ void FAngelscriptPrecompiledClass::InitFrom(FAngelscriptPrecompiledData& Context
 		SuperClass = ClassDesc->SuperClass;
 		ConfigName = ClassDesc->ConfigName;
 		StaticClassGlobalVariableName = ClassDesc->StaticClassGlobalVariableName;
-		bPlaceable = ClassDesc->bPlaceable;
+		bPlaceableOverride = ClassDesc->bPlaceable.IsSet();
+		bPlaceable = ClassDesc->bPlaceable.Get(true);
 
 		for (auto Elem : ClassDesc->Meta)
 		{
@@ -2776,7 +2777,10 @@ TArray<TSharedRef<FAngelscriptModuleDesc>> FAngelscriptPrecompiledData::GetModul
 			ClassDesc->ConfigName = Class.ConfigName.UnrealString();
 			ClassDesc->bIsStruct = (Class.Flags & asOBJ_VALUE) != 0;
 			ClassDesc->StaticClassGlobalVariableName = Class.StaticClassGlobalVariableName.UnrealString();
-			ClassDesc->bPlaceable = Class.bPlaceable;
+			if (Class.bPlaceableOverride)
+				ClassDesc->bPlaceable = Class.bPlaceable;
+			else
+				ClassDesc->bPlaceable.Reset();
 			ClassDesc->bDefaultToInstanced = Class.bDefaultToInstanced;
 			ClassDesc->bEditInlineNew = Class.bEditInlineNew;
 			

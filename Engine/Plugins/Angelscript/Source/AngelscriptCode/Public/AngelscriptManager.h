@@ -930,8 +930,8 @@ struct FAngelscriptClassDesc
 	/* Whether this class is deprecated. */
 	bool bIsDeprecatedClass = false;
 
-	/* Whether the class can be placed in levels. */
-	bool bPlaceable = true;
+	/* Whether the class can be placed in levels. If unset, inherited from parent class. */
+	TOptional<bool> bPlaceable;
 
 	/* Whether this class represents a struct or not. */
 	bool bIsStruct = false;

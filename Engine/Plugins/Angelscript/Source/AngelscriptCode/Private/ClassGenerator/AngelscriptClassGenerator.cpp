@@ -3227,10 +3227,13 @@ void FAngelscriptClassGenerator::DoFullReloadClass(FModuleData& ModuleData, FCla
 	NewClass->ClassWithin = UObject::StaticClass();
 	NewClass->Bind();
 
-	if(!ClassDesc->bPlaceable)
-		NewClass->ClassFlags |= CLASS_NotPlaceable; 
-	else
-		NewClass->ClassFlags &= ~CLASS_NotPlaceable; 
+	if (ClassDesc->bPlaceable.IsSet())
+	{
+		if(ClassDesc->bPlaceable.GetValue())
+			NewClass->ClassFlags &= ~CLASS_NotPlaceable; 
+		else
+			NewClass->ClassFlags |= CLASS_NotPlaceable; 
+	}
 
 	if (ClassDesc->bAbstract)
 		NewClass->ClassFlags |= CLASS_Abstract;
@@ -4070,10 +4073,20 @@ void FAngelscriptClassGenerator::DoSoftReload(FModuleData& ModuleData, FClassDat
 		Class->ContainerSize = ScriptType->GetSize();
 
 	// Update class flags so we catch when the specifiers have changed
-	if(!ClassDesc->bPlaceable)
-		Class->ClassFlags |= CLASS_NotPlaceable; 
+	if (ClassDesc->bPlaceable.IsSet())
+	{
+		if(ClassDesc->bPlaceable.GetValue())
+			Class->ClassFlags &= ~CLASS_NotPlaceable; 
+		else
+			Class->ClassFlags |= CLASS_NotPlaceable; 
+	}
 	else
-		Class->ClassFlags &= ~CLASS_NotPlaceable; 
+	{
+		if (SuperClass->HasAnyClassFlags(CLASS_NotPlaceable))
+			Class->ClassFlags |= CLASS_NotPlaceable; 
+		else
+			Class->ClassFlags &= ~CLASS_NotPlaceable; 
+	}
 
 	if (ClassDesc->bAbstract)
 		Class->ClassFlags |= CLASS_Abstract;
@@ -5197,7 +5210,7 @@ void FAngelscriptClassGenerator::FinalizeComponentClass(TSharedPtr<FAngelscriptC
 	
 #if WITH_EDITOR
 	// All components are blueprint spawnable
-	if(ClassDesc->bPlaceable)
+	if(!ClassDesc->bPlaceable.IsSet() || ClassDesc->bPlaceable.GetValue())
 		ClassDesc->Class->SetMetaData(NAME_Component_Spawnable, TEXT(""));
 #endif
 }
