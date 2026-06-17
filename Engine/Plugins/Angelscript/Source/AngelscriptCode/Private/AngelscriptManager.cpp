@@ -642,7 +642,7 @@ asIScriptContext* AngelscriptRequestContext(asIScriptEngine* Engine, void* Data)
 	auto& LocalPool = GAngelscriptContextPool;
 	if (LocalPool.FreeContexts.Num() > 0)
 	{
-		auto* Context = LocalPool.FreeContexts.Pop(false);
+		auto* Context = LocalPool.FreeContexts.Pop(EAllowShrinking::No);
 		check(Context->GetState() != asEXECUTION_ACTIVE);
 		check(Context->GetState() != asEXECUTION_SUSPENDED);
 		return Context;
@@ -703,7 +703,7 @@ void FAngelscriptPooledContextBase::Init(asCThreadLocalData* tld)
 	auto& LocalPool = GAngelscriptContextPool;
 	if (LocalPool.FreeContexts.Num() > 0)
 	{
-		Context = LocalPool.FreeContexts.Pop(false);
+		Context = LocalPool.FreeContexts.Pop(EAllowShrinking::No);
 		check(Context->GetState() != asEXECUTION_ACTIVE);
 		check(Context->GetState() != asEXECUTION_SUSPENDED);
 		bWasNested = false;
@@ -717,7 +717,7 @@ void FAngelscriptPooledContextBase::Init(asCThreadLocalData* tld)
 		FScopeLock Lock(&Manager.GlobalContextPoolLock);
 		if (Manager.GlobalContextPool.Num() > 0)
 		{
-			Context = Manager.GlobalContextPool.Pop(false);
+			Context = Manager.GlobalContextPool.Pop(EAllowShrinking::No);
 			Context->MovedToNewThread();
 			check(Context->GetState() != asEXECUTION_ACTIVE);
 			check(Context->GetState() != asEXECUTION_SUSPENDED);

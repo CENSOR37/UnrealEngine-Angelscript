@@ -220,7 +220,7 @@ struct FJsonObjectContainer
 		if (JsonObject.IsValid())
 		{
 			// adding a new field during iteration might reallocate/rehash the map and cause issues
-			if (!JsonObject->Values.Contains(FieldName))
+			if (!JsonObject->HasField(FieldName))
 				return CheckObjectIteratorDebug(&JsonObject->Values);
 			return true;
 		}
@@ -457,10 +457,8 @@ struct FJsonObjectContainer
 	{
 		if (CheckValidObject())
 		{
-			const TSharedPtr<FJsonValue>* Field = JsonObject->Values.Find(FieldName);
-			auto FieldSharedPtr = (Field != nullptr && Field->IsValid()) ? *Field : TSharedPtr<FJsonValue>();
-
-			return FJsonValueContainer(FieldSharedPtr);
+			TSharedPtr<FJsonValue> Field = JsonObject->TryGetField(FieldName);
+			return FJsonValueContainer(Field);
 		}
 		else
 			return FJsonValueContainer();
@@ -523,7 +521,7 @@ struct FJsonObjectFieldIterator
 	MapType* MapPtr;
 #endif
 
-	FJsonObjectFieldIterator(TMap<FString, TSharedPtr<FJsonValue>>& JsonValues)
+	FJsonObjectFieldIterator(MapType& JsonValues)
 		: Iterator(JsonValues.CreateIterator())
 		, bCanProceed(Iterator)
 		, bValidValue(false)
@@ -557,7 +555,7 @@ struct FJsonObjectFieldIterator
 		{
 			return TEXT("");
 		}
-		return CurrentValue.Key;
+		return FString(CurrentValue.Key.ToView());
 	}
 
 	FJsonValueContainer GetValue() const

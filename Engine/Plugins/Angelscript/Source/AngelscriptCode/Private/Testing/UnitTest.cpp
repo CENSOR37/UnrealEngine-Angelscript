@@ -308,7 +308,6 @@ void RunOneUnitTest(FAngelscriptTest& T)
 
 		TSharedRef<SOverlay> TestOverlay = SNew(SOverlay);
 		TestViewport->SetViewportOverlayWidget(nullptr, TestOverlay);
-		TestViewport->Viewport = new FDummyViewport(TestViewport);
 		WorldContext->GameViewport = TestViewport;
 	}
 

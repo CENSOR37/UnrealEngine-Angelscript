@@ -702,7 +702,7 @@ FTimerHandle UKismetSystemLibrary::K2_SetTimer(UObject* Object, FName FunctionFN
 			// FTimerDynamicDelegate expects zero parameters and will choke on execution if it tries
 			// to execute a mismatched function
 // HAZE FIX(LV): Input FName instead of FString
-			UE_LOGF(LogBlueprintUserMessages, Warning, "SetTimer passed a function (%ls) that expects parameters.", *FunctionName.ToString());
+			UE_LOGF(LogBlueprintUserMessages, Warning, "SetTimer passed a function (%ls) that expects parameters.", *FunctionFName.ToString());
 // END HAZE FIX
 			return FTimerHandle();
 		}

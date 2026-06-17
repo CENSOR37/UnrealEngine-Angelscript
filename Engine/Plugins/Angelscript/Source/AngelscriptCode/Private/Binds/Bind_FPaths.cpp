@@ -33,7 +33,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FPaths(FAngelscriptBinds::EOrd
 	FAngelscriptBinds::BindGlobalFunction("const FString& GetRelativePathToRoot() no_discard", FUNC_NOJIT(FPaths::GetRelativePathToRoot));
 
 	// filename & path functions
-	FAngelscriptBinds::BindGlobalFunction("FString GetExtension(const FString& InPath, bool bIncludeDot = false) no_discard", FUNC_NOJIT(FPaths::GetExtension));
+	FAngelscriptBinds::BindGlobalFunction("FString GetExtension(const FString& InPath, bool bIncludeDot = false) no_discard", FUNCPR_NOJIT(FString, FPaths::GetExtension, (const FString&, bool)));
 	FAngelscriptBinds::BindGlobalFunction("FString GetCleanFilename(const FString& InPath) no_discard",
 		[](const FString& InPath) -> FString { return FPaths::GetCleanFilename(InPath); });
 	FAngelscriptBinds::BindGlobalFunction("FString GetBaseFilename(const FString& InPath, bool bRemovePath = true) no_discard",

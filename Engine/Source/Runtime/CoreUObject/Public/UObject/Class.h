@@ -1436,7 +1436,7 @@ namespace UE::CoreUObject::Private
 
 	template <typename CppStruct>
 		requires (!!TStructOpsTypeTraits<CppStruct>::WithExportTextItem)
-// HAZE FIX(LV): Meta tag to disallow instance components
+// AS FIX(LV): Angelscript support
 	bool ExportTextItem(void* StructOps, FString& ValueStr, const void* PropertyValue, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope)
 // END HAZE FIX
 	{
@@ -1616,7 +1616,7 @@ namespace UE::CoreUObject::Private
 		IndexNameFunctype(11,	MoveAssign,								bool(void* Dest, void* Src, int32 ArrayDim)) \
 		IndexNameFunctype(12,	Identical,								bool(void* ScructOps, const void* A, const void* B, uint32 PortFlags, bool& bOutResult)) \
 		IndexNameFunctype(13,	ExportTextItem,							bool(void* StructOps, FString& ValueStr, const void* PropertyValue, const void* DefaultValue, UObject* Parent, int32 PortFlags, UObject* ExportRootScope)) \
-		IndexNameFunctype(14,	ImportTextItem,							bool(void* StructOps, const TCHAR*& Buffer, void* Data, int32 PortFlags, UObject* OwnerObject, FOutputDevice* ErrorText)) \
+		IndexNameFunctype(14,	ImportTextItem,							bool(const TCHAR*& Buffer, void* Data, int32 PortFlags, UObject* OwnerObject, FOutputDevice* ErrorText)) \
 		IndexNameFunctype(15,	FindInnerPropertyInstance,				bool(FName PropertyName, const void* Data, const FProperty*& OutProp, const void*& OutData)) \
 		IndexNameFunctype(16,	AddStructReferencedObjects,				void(*())(void* A, FReferenceCollector& Collector)) \
 		IndexNameFunctype(17,	SerializeFromMismatchedTag,				bool(FPropertyTag const& Tag, FArchive& Ar, void* Data)) \

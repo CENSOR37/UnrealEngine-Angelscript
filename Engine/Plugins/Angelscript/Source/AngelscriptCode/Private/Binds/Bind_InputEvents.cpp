@@ -113,7 +113,6 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_InputEvents(FAngelscriptBinds:
 	FPointerEvent_.Method("FKey GetEffectingButton() const", FUNC_NOJIT(FPointerEvent::GetEffectingButton));
 	FPointerEvent_.Method("float32 GetWheelDelta() const", FUNC_NOJIT(FPointerEvent::GetWheelDelta));
 	FPointerEvent_.Method("uint32 GetPointerIndex() const", FUNC_NOJIT(FPointerEvent::GetPointerIndex));
-	FPointerEvent_.Method("uint32 GetTouchpadIndex() const", FUNC_NOJIT(FPointerEvent::GetTouchpadIndex));
 	FPointerEvent_.Method("float32 GetTouchForce() const", FUNC_NOJIT(FPointerEvent::GetTouchForce));
 	FPointerEvent_.Method("bool IsTouchEvent() const", FUNC_NOJIT(FPointerEvent::IsTouchEvent));
 	FPointerEvent_.Method("bool IsTouchForceChangedEvent() const", FUNC_NOJIT(FPointerEvent::IsTouchForceChangedEvent));

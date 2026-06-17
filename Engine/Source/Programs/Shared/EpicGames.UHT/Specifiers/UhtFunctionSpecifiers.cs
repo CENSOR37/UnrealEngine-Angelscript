@@ -302,7 +302,7 @@ namespace EpicGames.UHT.Parsers
 			{
 				specifierContext.MessageSite.LogError("BlueprintImplementableEvent or BlueprintNativeEvent functions cannot be declared as a ServiceResponse");
 			}
-Legacy
+
 			function.FunctionFlags |= EFunctionFlags.Net;
 			function.FunctionFlags |= EFunctionFlags.NetReliable;
 			function.FunctionFlags |= EFunctionFlags.NetResponse;
@@ -500,7 +500,7 @@ Legacy
 							function.RPCResponseId = (ushort)id;
 						}
 					}
-					elseLegacy
+					else
 					{
 						// No error message???
 					}

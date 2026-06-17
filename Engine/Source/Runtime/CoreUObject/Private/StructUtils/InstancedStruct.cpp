@@ -12,6 +12,14 @@
 #include "StructUtils/StructReinstancer.h"
 #endif // WITH_EDITOR
 
+// AS FIX (LV): When hotreload reference replacement updates the script struct, update the data as well
+#if WITH_EDITOR
+#include "Serialization/MemoryReader.h"
+#include "Serialization/MemoryWriter.h"
+#include "Serialization/ObjectAndNameAsStringProxyArchive.h"
+#endif // WITH_EDITOR
+// END AS FIX
+
 #include UE_INLINE_GENERATED_CPP_BY_NAME(InstancedStruct)
 
 

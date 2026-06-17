@@ -1702,7 +1702,7 @@ namespace EpicGames.UHT.Types
 			builder.AppendArrayDim(property, context).Append(", ");
 
 // AS FIX(LV): Angelscript-specific property flags
-			builder.Append("0x").AppendFormat(CultureInfo.InvariantCulture, "{0:x4}", (ushort)AngelscriptPropertyFlags).Append(", ");
+			builder.Append("0x").AppendFormat(CultureInfo.InvariantCulture, "{0:x4}", (ushort)property.AngelscriptPropertyFlags).Append(", ");
 // END AS FIX
 
 			if (appendOffset)

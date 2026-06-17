@@ -615,14 +615,10 @@ namespace EpicGames.UHT.Types
 
 // AS FIX (LV): Angelscript support
 			// If true, we need to echo the default values into the meta data
-<<<<<<< HEAD
-			bool storeCppDefaultValueInMetaData = FunctionFlags.HasAnyFlags(EFunctionFlags.BlueprintCallable | EFunctionFlags.Exec)
+			bool storeCppDefaultValueInMetaData = 
+				FunctionFlags.HasAnyFlags(EFunctionFlags.BlueprintCallable | EFunctionFlags.Exec) || MetaData.ContainsKey("AICallable")
 				|| MetaData.ContainsKey("ScriptCallable");
 // END AS FIX
-=======
-			bool storeCppDefaultValueInMetaData = 
-				FunctionFlags.HasAnyFlags(EFunctionFlags.BlueprintCallable | EFunctionFlags.Exec) || MetaData.ContainsKey("AICallable");
->>>>>>> epicgames/release
 
 			switch (phase)
 			{
