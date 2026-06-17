@@ -230,8 +230,6 @@ enum asEObjTypeFlags
 	asOBJ_EDITOR_ONLY                = (1<<31),
 	asOBJ_DISALLOW_MEMBER            = (1<<8),
 	asOBJ_DISALLOW_LOCAL_VALUE       = (1<<9),
-
-	asOBJ_MASK_VALID_FLAGS           = 0xFFFFFF
 };
 
 // Behaviours

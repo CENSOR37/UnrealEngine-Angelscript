@@ -1700,14 +1700,6 @@ int asCScriptEngine::RegisterObjectType(const char *name, int byteSize, asDWORD 
 	else
 		return ConfigError(asINVALID_ARG, "RegisterObjectType", name, 0);
 
-	// Don't allow anything else than the defined flags
-#ifndef WIP_16BYTE_ALIGN
-	if( flags - (flags & asOBJ_MASK_VALID_FLAGS) )
-#else
-	if( flags - (flags & (asOBJ_MASK_VALID_FLAGS | asOBJ_APP_ALIGN16)) )
-#endif
-		return ConfigError(asINVALID_ARG, "RegisterObjectType", name, 0);
-
 	// Value types must have a defined size
 	if( (flags & asOBJ_VALUE) && byteSize == 0 )
 	{
