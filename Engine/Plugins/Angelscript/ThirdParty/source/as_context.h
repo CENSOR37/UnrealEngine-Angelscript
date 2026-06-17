@@ -253,6 +253,7 @@ struct FScriptExecution
 #endif
 
 	bool bExceptionThrown;
+	void* EntryJitFunction; // Only set when doing a VMEntry, otherwise uninitialized
 
 	FScriptExecution(asCContext* ctx)
 		: tld(ctx->m_regs.tld)

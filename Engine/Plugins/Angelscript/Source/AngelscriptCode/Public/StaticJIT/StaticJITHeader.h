@@ -83,6 +83,11 @@ struct ANGELSCRIPTCODE_API FStaticJITFunction
 		asJITFunction_Raw RawFunction
 	);
 
+	FORCENOINLINE static void Register(uint32 FunctionId,
+		asJITFunction VMEntry,
+		asJITFunction_Raw RawFunction
+	);
+
 	FORCENOINLINE static void ScriptFinishConstruct(FScriptExecution& Execution, asIScriptObject* Object, asITypeInfo* TypeInfo);
 	FORCENOINLINE static void ScriptCallNative(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, void** objectRegister);
 	FORCENOINLINE static void ScriptCallGeneric(FScriptExecution& Execution, asCScriptFunction* Function, asBYTE* l_sp, asQWORD* valueRegister, void** objectRegister);

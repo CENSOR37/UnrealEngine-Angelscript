@@ -40,6 +40,17 @@ void FStaticJITFunction::Register(uint32 FunctionId, asJITFunction InVMEntry, as
 	JITDatabase.Functions.Add(FunctionId, Funcs);
 }
 
+void FStaticJITFunction::Register(uint32 FunctionId, asJITFunction InVMEntry, asJITFunction_Raw InRawFunction)
+{
+	FJITDatabase::FJITFunctions Funcs;
+	Funcs.VMEntry = InVMEntry;
+	Funcs.ParmsEntry = nullptr;
+	Funcs.RawFunction = InRawFunction;
+
+	auto& JITDatabase = FJITDatabase::Get();
+	JITDatabase.Functions.Add(FunctionId, Funcs);
+}
+
 void FJitRef_Function::Register(FJitRef_Function* FunctionRef)
 {
 	auto& JITDatabase = FJITDatabase::Get();

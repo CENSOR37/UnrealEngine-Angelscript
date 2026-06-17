@@ -956,6 +956,7 @@ int asCContext::Execute()
 			if (jitFunction != nullptr)
 			{
 				FScriptExecution Execution(this);
+				Execution.EntryJitFunction = (void*)m_currentFunction->jitFunction_Raw;
 
 				asQWORD outValue = 0;
 				jitFunction(
@@ -1439,6 +1440,7 @@ void asCContext::CallScriptFunction(asCScriptFunction *func)
 	if (jitFunction != nullptr)
 	{
 		FScriptExecution Execution(this);
+		Execution.EntryJitFunction = (void*)func->jitFunction_Raw;
 
 		asQWORD outValue = 0;
 		jitFunction(

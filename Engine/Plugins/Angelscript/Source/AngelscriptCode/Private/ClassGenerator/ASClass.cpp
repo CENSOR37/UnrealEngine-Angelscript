@@ -134,6 +134,11 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromBPVM(UASFunction* ASFuncti
 		UObject* NewWorldContext = nullptr;
 		FScriptExecution Execution(FAngelscriptManager::GameThreadTLD);
 
+		if constexpr (TNonVirtual)
+			Execution.EntryJitFunction = (void*)ASFunction->JitFunction_Raw;
+		else
+			Execution.EntryJitFunction = (void*)ScriptFunction->jitFunction_Raw;
+
 		uint8* ArgStack = (uint8*)FMemory_Alloca(ASFunction->ArgStackSize);
 
 		int32 ArgumentCount = ASFunction->Arguments.Num();
@@ -475,7 +480,6 @@ static FORCEINLINE_DEBUGGABLE void AngelscriptCallFromParms(UASFunction* ASFunct
 	}
 	else
 	{
-
 		const bool bInGameThread = !TThreadSafe || IsInGameThread();
 		bool bChangedWorldContext = false;
 		UObject* PrevWorldContext = nullptr;

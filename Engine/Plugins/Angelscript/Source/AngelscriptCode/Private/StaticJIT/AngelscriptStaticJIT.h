@@ -48,6 +48,7 @@ struct FJITFile
 	TSet<FString> Headers;
 	TSet<FString> SharedHeaderDependencies;
 	TMap<void*, FString> ExternalDeclarations;
+	TSet<FString> GlobalExternalDeclarations;
 	TSet<asCScriptFunction*> ExternFunctions;
 	FString StaticInitializationCode;
 };
@@ -427,6 +428,7 @@ struct FAngelscriptStaticJIT : public asIJITCompiler
 
 	TMap<void*, FString> ExternalReferenceNames;
 	TSet<void*> VerifiedExternalReferences;
+	TMap<FString, FString> VMEntryFunctions;
 
 	FJITFile& GetFile(asIScriptModule* Module);
 	FString GetUniqueFunctionName(FJITFile& File, asIScriptFunction* Function, int32 EntryCount);
