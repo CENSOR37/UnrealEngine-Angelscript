@@ -1491,6 +1491,12 @@ void FAngelscriptManager::CheckForHotReload(ECompileType CompileType)
 		if (bWaitingForHotReloadResults)
 			return;
 	}
+	else
+	{
+		// Saving a file often sends more than one change notification, so give a small time window to capture them all
+		if (FPlatformTime::Seconds() - LastFileChangeDetectedTime < 0.025)
+			return;
+	}
 
 	// Check if anything is queued for hot reload
 	TArray<FFilenamePair> FileList;
