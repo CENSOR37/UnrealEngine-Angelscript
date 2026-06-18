@@ -3011,28 +3011,12 @@ namespace EpicGames.UHT.Exporters.CodeGen
 				if (function.FunctionFlags.HasFlag(EFunctionFlags.Static))
 				{
 					// Static methods should be exposed as function pointers directly
-					GenericPtrStr += "ERASE_FUNCTION_PTR(&";
-					GenericPtrStr += classObj.SourceName;
-					GenericPtrStr += "::";
-					GenericPtrStr += FunctionImpl;
-					GenericPtrStr += ",";
-					GenericPtrStr += ParamStr;
-					GenericPtrStr += ",ERASE_ARGUMENT_PACK(";
-					GenericPtrStr += ReturnStr;
-					GenericPtrStr += "))";
+					GenericPtrStr = $"ERASE_FUNCTION_PTR(&{classObj.Namespace.FullSourceName}{classObj.NativeFunctionCallName}::{FunctionImpl}, {ParamStr}, ERASE_ARGUMENT_PACK({ReturnStr}))";
 				}
 				else
 				{
 					// Instance methods should be exposed through method type erasure
-					GenericPtrStr += "ERASE_METHOD_PTR(";
-					GenericPtrStr += classObj.SourceName;
-					GenericPtrStr += ",";
-					GenericPtrStr += FunctionImpl;
-					GenericPtrStr += ",";
-					GenericPtrStr += ParamStr;
-					GenericPtrStr += ",ERASE_ARGUMENT_PACK(";
-					GenericPtrStr += ReturnStr;
-					GenericPtrStr += "))";
+					GenericPtrStr = $"ERASE_METHOD_PTR({classObj.Namespace.FullSourceName}{classObj.NativeFunctionCallName}, {FunctionImpl}, {ParamStr}, ERASE_ARGUMENT_PACK({ReturnStr}))";
 				}
 			}
 			else

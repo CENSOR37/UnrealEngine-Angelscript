@@ -375,7 +375,7 @@ void FAngelscriptEditorModule::StartupModule()
 
 	IGameplayTagsModule::OnTagSettingsChanged.AddRaw(this, &FAngelscriptEditorModule::ReloadTags);
 	IGameplayTagsModule::OnGameplayTagTreeChanged.AddRaw(this, &FAngelscriptEditorModule::ReloadTags);
-	FCoreDelegates::OnPostEngineInit.AddStatic(&OnEngineInitDone);
+	FCoreDelegates::GetOnPostEngineInit().AddStatic(&OnEngineInitDone);
 
 	UScriptEditorMenuExtension::InitializeExtensions();
 
