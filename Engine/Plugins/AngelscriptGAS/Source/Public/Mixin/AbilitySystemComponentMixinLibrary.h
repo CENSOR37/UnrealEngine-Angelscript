@@ -193,16 +193,6 @@ public:
 		}
 	}
 
-	UFUNCTION(BlueprintCallable, Category = "Ability System | Gameplay Tags")
-	static bool AreAbilityTagsBlocked(const UAbilitySystemComponent* AbilitySystemComponent, const FGameplayTagContainer& Tags)
-	{
-		if (AbilitySystemComponent)
-		{
-			return AbilitySystemComponent->AreAbilityTagsBlocked(Tags);
-		}
-		return false;
-	}
-
 	UFUNCTION(ScriptCallable)
 	static bool FindAbilitySpecFromHandle(UAbilitySystemComponent* AbilitySystemComponent, const FGameplayAbilitySpecHandle Handle, FGameplayAbilitySpec& OutSpec)
 	{
