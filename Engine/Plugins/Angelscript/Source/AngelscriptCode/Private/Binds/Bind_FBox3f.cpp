@@ -47,7 +47,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox3f(FAngelscriptBinds::EOrd
 	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR_CUSTOMFORM(FBox3f_, "FBox3f", "ForceInit");
 
-	FBox3f_.Method("FBox3f& opAssign(const FBox3f& Other)", METHODPR_TRIVIAL(FBox&, FBox, operator=, (const FBox&)));
+	FBox3f_.Method("FBox3f& opAssign(const FBox3f& Other)", METHODPR_TRIVIAL(FBox3f&, FBox3f, operator=, (const FBox3f&)));
 	FBox3f_.Method("FBox3f opAdd(const FBox3f& Other) const", METHODPR_TRIVIAL(FBox3f, FBox3f, operator+, (const FBox3f&) const));
 	FBox3f_.Method("FBox3f& opAddAssign(const FBox3f& Other)", METHODPR_TRIVIAL(FBox3f&, FBox3f, operator+=, (const FBox3f&)));
 	FBox3f_.Method("bool opEquals(const FBox3f& Other) const", METHODPR_TRIVIAL(bool, FBox3f, operator==, (const FBox3f&) const));
