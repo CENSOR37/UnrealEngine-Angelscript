@@ -399,9 +399,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionResponseContainer((i
 {
 	auto FCollisionResponseContainer_ = FAngelscriptBinds::ExistingClass("FCollisionResponseContainer");
 
-	FCollisionResponseContainer_.Constructor("void f(ECollisionResponse DefaultResponse)", [](FCollisionQueryParams* Address, ECollisionResponse DefaultResponse)
+	FCollisionResponseContainer_.Constructor("void f(ECollisionResponse DefaultResponse)", [](FCollisionResponseContainer* Address, ECollisionResponse DefaultResponse)
 	{
-		new(Address) FCollisionObjectQueryParams(DefaultResponse);
+		new(Address) FCollisionResponseContainer(DefaultResponse);
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FCollisionResponseContainer_, "FCollisionResponseContainer");
 
