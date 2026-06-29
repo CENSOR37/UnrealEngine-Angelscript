@@ -4082,17 +4082,6 @@ void asCContext::ExecuteNext()
 		{
 			float r = FMath::Pow(*(float*)(l_fp - asBC_SWORDARG1(l_bc)), *(float*)(l_fp - asBC_SWORDARG2(l_bc)));
 			*(float*)(l_fp - asBC_SWORDARG0(l_bc)) = r;
-			if( r == float(HUGE_VAL) )
-			{
-				// Need to move the values back to the context
-				m_regs.programPointer    = l_bc;
-				m_regs.stackPointer      = l_sp;
-				m_regs.stackFramePointer = l_fp;
-
-				// Raise exception
-				SetInternalException(TXT_POW_OVERFLOW);
-				return;
-			}
 		}
 		l_bc += 2;
 		break;
@@ -4101,17 +4090,6 @@ void asCContext::ExecuteNext()
 		{
 			double r = FMath::Pow(*(double*)(l_fp - asBC_SWORDARG1(l_bc)), *(double*)(l_fp - asBC_SWORDARG2(l_bc)));
 			*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = r;
-			if( r == HUGE_VAL )
-			{
-				// Need to move the values back to the context
-				m_regs.programPointer    = l_bc;
-				m_regs.stackPointer      = l_sp;
-				m_regs.stackFramePointer = l_fp;
-
-				// Raise exception
-				SetInternalException(TXT_POW_OVERFLOW);
-				return;
-			}
 		}
 		l_bc += 2;
 		break;
@@ -4120,17 +4098,6 @@ void asCContext::ExecuteNext()
 		{
 			double r = FMath::Pow(*(double*)(l_fp - asBC_SWORDARG1(l_bc)), (double)*(int*)(l_fp - asBC_SWORDARG2(l_bc)));
 			*(double*)(l_fp - asBC_SWORDARG0(l_bc)) = r;
-			if( r == HUGE_VAL )
-			{
-				// Need to move the values back to the context
-				m_regs.programPointer    = l_bc;
-				m_regs.stackPointer      = l_sp;
-				m_regs.stackFramePointer = l_fp;
-
-				// Raise exception
-				SetInternalException(TXT_POW_OVERFLOW);
-				return;
-			}
 			l_bc += 2;
 		}
 		break;

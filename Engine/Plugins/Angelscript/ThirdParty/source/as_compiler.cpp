@@ -16900,9 +16900,6 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 			else if( op == ttStarStar )
 			{
 				v = powf(lctx->type.GetConstantF(), rctx->type.GetConstantF());
-
-				if( v == HUGE_VAL )
-					Error(TXT_POW_OVERFLOW, node);
 			}
 
 			ctx->type.SetConstantF(lctx->type.dataType, v);
@@ -16917,8 +16914,6 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 				if( op == ttStarStar || op == ttPowAssign )
 				{
 					v = pow(lctx->type.GetConstantD(), int(rctx->type.GetConstantDW()));
-					if( v == HUGE_VAL )
-						Error(TXT_POW_OVERFLOW, node);
 				}
 				else
 					asASSERT(false);  // Should not be possible
@@ -16948,8 +16943,6 @@ void asCCompiler::CompileMathOperator(asCScriptNode *node, asCExprContext *lctx,
 				else if( op == ttStarStar )
 				{
 					v = pow(lctx->type.GetConstantD(), rctx->type.GetConstantD());
-					if( v == HUGE_VAL )
-						Error(TXT_POW_OVERFLOW, node);
 				}
 			}
 
