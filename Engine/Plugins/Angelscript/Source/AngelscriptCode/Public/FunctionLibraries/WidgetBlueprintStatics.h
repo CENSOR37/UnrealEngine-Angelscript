@@ -16,7 +16,7 @@ class UWidgetBlueprintStatics : public UObject
 
 public:
 
-	UFUNCTION(ScriptCallable, Meta = (WorldContext = "WorldContextObject"))
+	UFUNCTION(ScriptCallable, Meta = (WorldContext = "WorldContextObject", DeterminesOutputType = "WidgetType"))
 	static class UUserWidget* CreateWidget(UObject* WorldContextObject, TSubclassOf<class UUserWidget> WidgetType, APlayerController* OwningPlayer)
 	{
 		return UWidgetBlueprintLibrary::Create(WorldContextObject, WidgetType, OwningPlayer);
