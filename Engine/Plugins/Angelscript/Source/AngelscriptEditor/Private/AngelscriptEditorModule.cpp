@@ -47,6 +47,10 @@
 #include "Windows/AllowWindowsPlatformTypes.h"
 #endif
 
+#if PLATFORM_MAC
+#include "Mac/MacSystemIncludes.h"
+#endif
+
 IMPLEMENT_MODULE(FAngelscriptEditorModule, AngelscriptEditor);
 
 extern void RegisterAngelscriptSourceNavigation();
