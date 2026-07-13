@@ -886,6 +886,9 @@ namespace EpicGames.UHT.Types
 			LineNumber = propertySettings.LineNumber;
 			PropertyCategory = propertySettings.PropertyCategory;
 			PropertyFlags = propertySettings.PropertyFlags;
+// AS FIX(LV): Angelscript-specific property flags
+			AngelscriptPropertyFlags = propertySettings.AngelscriptPropertyFlags;
+// END AS FIX
 			DisallowPropertyFlags = propertySettings.DisallowPropertyFlags;
 			PropertyExportFlags = propertySettings.PropertyExportFlags;
 			DefineScope = propertySettings.DefineScope;
@@ -1322,6 +1325,9 @@ namespace EpicGames.UHT.Types
 			VerseNameOverride = reader.ReadString();
 			PropertyCategory = (UhtPropertyCategory)reader.ReadUInt64();
 			PropertyFlags = (EPropertyFlags)reader.ReadUInt64();
+// AS FIX(LV): Angelscript-specific property flags
+			AngelscriptPropertyFlags = (EAngelscriptPropertyFlags)reader.ReadUInt16();
+// END AS FIX
 			PropertyCaps = (UhtPropertyCaps)reader.ReadUInt64();
 			DisallowPropertyFlags = (EPropertyFlags)reader.ReadUInt64();
 			PropertyExportFlags = (UhtPropertyExportFlags)reader.ReadUInt64();
@@ -1357,6 +1363,9 @@ namespace EpicGames.UHT.Types
 			writer.WriteString(VerseNameOverride);
 			writer.WriteUInt64((ulong)PropertyCategory);
 			writer.WriteUInt64((ulong)PropertyFlags);
+// AS FIX(LV): Angelscript-specific property flags
+			writer.WriteUInt16((ushort)AngelscriptPropertyFlags);
+// END AS FIX
 			writer.WriteUInt64((ulong)PropertyCaps);
 			writer.WriteUInt64((ulong)DisallowPropertyFlags);
 			writer.WriteUInt64((ulong)PropertyExportFlags);
