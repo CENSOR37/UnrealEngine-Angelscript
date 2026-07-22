@@ -2566,6 +2566,8 @@ void FAngelscriptClassGenerator::CreateFullReloadClass(FModuleData& ModuleData, 
 	if (ScriptType != nullptr)
 		ScriptType->SetUserData(NewClass);
 
+	NewClass->bIsEditorOnlyClass = ClassDesc->Meta.Contains(NAME_Meta_EditorOnly);
+
 #if WITH_EDITOR
 	NewClass->AngelscriptTypename = ClassName;
 #endif
@@ -2637,6 +2639,8 @@ void FAngelscriptClassGenerator::CreateFullReloadStruct(FModuleData& ModuleData,
 	asITypeInfo* ScriptType = ClassDesc->ScriptType;
 	ScriptType->SetUserData(NewStruct);
 	NewStruct->SetPropertiesSize(ScriptType->GetSize());
+
+	NewStruct->bIsEditorOnlyStruct = ClassDesc->Meta.Contains(NAME_Meta_EditorOnly);
 
 	// Tell the loading system the struct exists
 	NotifyRegistrationEvent(TEXT("/Script/Angelscript"), *UnrealName, ENotifyRegistrationType::NRT_Struct,

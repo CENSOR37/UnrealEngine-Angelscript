@@ -14,6 +14,7 @@ public:
 	UASStruct* NewerVersion = nullptr;
 	class asITypeInfo* ScriptType = nullptr;
 	FGuid Guid;
+	bool bIsEditorOnlyStruct = false;
 
 #if WITH_EDITOR
 	FString AngelscriptTypename;
@@ -51,6 +52,8 @@ public:
 
 	void PrepareCppStructOps() override;
 	ICppStructOps* CreateCppStructOps();
+
+	virtual bool IsEditorOnly() const override { return bIsEditorOnlyStruct; }
 };
 
 // Wildcard struct used to enable DeterminesOutputType support for structs

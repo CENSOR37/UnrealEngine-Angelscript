@@ -17,6 +17,7 @@ public:
 	bool bHasASClassParent = false;
 	bool bCanEverTick = false;
 	bool bStartWithTickEnabled = false;
+	bool bIsEditorOnlyClass = false;
 	int32 ContainerSize = 0;
 	int32 ScriptPropertyOffset = 0;
 	class asIScriptFunction* ConstructFunction;
@@ -88,6 +89,8 @@ public:
 	virtual int32 GetContainerSize() const override { return ContainerSize; }
 
 	virtual bool IsSafeForRootSet() const override { return true; }
+
+	virtual bool IsEditorOnly() const override { return bIsEditorOnlyClass; }
 
 #if WITH_EDITOR
 	UFUNCTION(ScriptCallable, Category = "Angelscript")

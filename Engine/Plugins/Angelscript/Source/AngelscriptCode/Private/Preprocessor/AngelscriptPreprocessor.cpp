@@ -866,6 +866,8 @@ TSharedPtr<FAngelscriptClassDesc> FAngelscriptPreprocessor::GetOrCreateStaticsCl
 	return ClassDesc;
 }
 
+static FName PP_NAME_EditorOnly("EditorOnly");
+
 void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File)
 {
 	for (FChunk& Chunk : File.ChunkedCode)
@@ -905,6 +907,11 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 			for (int32 Pos = InheritBeginPos; Pos < InheritEndPos; ++Pos)
 				Chunk.Content[Pos] = ' ';
 		}
+	}
+
+	if (File.bEditorOnlyModule)
+	{
+		ClassDesc->Meta.Add(PP_NAME_EditorOnly, TEXT(""));
 	}
 
 	// Add some auto-generated static functions for the class type
@@ -1073,6 +1080,11 @@ void FAngelscriptPreprocessor::AnalyzeStructs(FFile& File, FChunk& Chunk)
 		bHasError = true;
 	}
 
+	if (File.bEditorOnlyModule)
+	{
+		ClassDesc->Meta.Add(PP_NAME_EditorOnly, TEXT(""));
+	}
+
 	OnModifyClassDefaults.Broadcast(*this, ClassDesc);
 }
 
@@ -1170,7 +1182,6 @@ static FName PP_NAME_Exec("Exec");
 static FName PP_NAME_BlueprintProtected("BlueprintProtected");
 static FName PP_NAME_BlueprintSetter("BlueprintSetter");
 static FName PP_NAME_BlueprintGetter("BlueprintGetter");
-static FName PP_NAME_EditorOnly("EditorOnly");
 
 void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, FMacro& Macro)
 {
