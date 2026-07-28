@@ -1899,7 +1899,7 @@ void FBlueprintEditorUtils::UpdateDelegatesInBlueprint(UBlueprint* Blueprint)
 // Blueprint has materially changed.  Recompile the skeleton, notify observers, and mark the package as dirty.
 void FBlueprintEditorUtils::MarkBlueprintAsStructurallyModified(UBlueprint* Blueprint)
 {
-	if (Blueprint->bSuppressStructurallyModified)
+	if (Blueprint->bSuppressStructurallyModified || Blueprint->bQueuedForCompilation)
 	{
 		return;
 	}
