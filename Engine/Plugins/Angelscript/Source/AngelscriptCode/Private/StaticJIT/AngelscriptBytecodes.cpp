@@ -2368,7 +2368,7 @@ FNativeFunctionCall GenerateCustomCall_MulticastExecute(FNativeFunctionContext& 
 	check(Context.ObjectAddress.Len() == 0);
 	check(!JITContext.bParmIsExecuted);
 
-	JITContext.Line("((FMulticastScriptDelegate*){0})->ProcessMulticastDelegate<UObject>(&l_ParmStruct[0]);", Context.ArgumentValues[0]);
+	JITContext.Line("((FMulticastScriptDelegate*){0})->ProcessDelegate<UObject>(&l_ParmStruct[0]);", Context.ArgumentValues[0]);
 	CleanupPropertiesInParm(Context, JITContext);
 	return FNativeFunctionCall();
 }
