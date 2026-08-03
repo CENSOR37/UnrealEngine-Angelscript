@@ -4001,7 +4001,7 @@ void AngelscriptLineCallback(asCContext* Context)
 	if (StackSize != Stack.Frames.Num()
 		|| (StackSize != 0 && Stack.Frames[0].ScriptFunction != Context->GetFunction(0)))
 	{
-		Stack.Frames.SetNum(StackSize, false);
+		Stack.Frames.SetNum(StackSize, EAllowShrinking::No);
 
 		for (int32 i = 0; i < StackSize; ++i)
 		{
