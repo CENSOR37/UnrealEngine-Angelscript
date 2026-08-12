@@ -221,7 +221,11 @@ struct FUStructType : FAngelscriptType
 	bool NeedCopy(const FAngelscriptTypeUsage& Usage) const override
 	{
 		auto* Ops = GetOps(Usage);
-		return Ops == nullptr || !Ops->IsPlainOldData();
+		if (Ops != nullptr)
+			return !Ops->IsPlainOldData();
+		if (Usage.ScriptClass != nullptr)
+			return !(Usage.ScriptClass->GetFlags() & asOBJ_POD);
+		return true;
 	}
 
 	bool CanHashValue(const FAngelscriptTypeUsage& Usage) const override
@@ -285,7 +289,11 @@ struct FUStructType : FAngelscriptType
 	{
 		UScriptStruct* UsedStruct = GetStruct(Usage);
 		if (UsedStruct == nullptr)
+		{
+			if (Usage.ScriptClass != nullptr)
+				return ((asCObjectType*)Usage.ScriptClass)->beh.destruct != 0;
 			return true;
+		}
 
 		return !(UsedStruct->StructFlags & (STRUCT_IsPlainOldData | STRUCT_NoDestructor));
 	}
@@ -1563,6 +1571,11 @@ struct FLiteralStructType : TAngelscriptCppType<FScriptStructType>
 		OutCppForm.TemplateObjectForm = TEXT("FScriptStructType");
 		return true;
 	}
+
+	bool NeedCopy(const FAngelscriptTypeUsage& Usage) const override
+	{
+		return false;
+	}
 };
 
 /*
@@ -1574,6 +1587,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TStructType_Declaration((int32
 {
 	FBindFlags Flags;
 	Flags.bTemplate = true;
+	Flags.bPOD = true;
 	Flags.TemplateType = "<T>";
 
 	auto TStructType_ = FAngelscriptBinds::ValueClass<FScriptStructType>("TStructType<class T>", Flags);

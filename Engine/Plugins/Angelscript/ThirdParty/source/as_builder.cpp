@@ -888,8 +888,6 @@ void asCBuilder::CreateDefaultDestructors()
 	{
 		static void ConditionalAddDefaultDestructor(asCBuilder* builder, asCObjectType* objType)
 		{
-			if (objType->beh.destruct != 0)
-				return;
 			if (objType->compilingDeclaration == nullptr)
 				return;
 
@@ -897,7 +895,9 @@ void asCBuilder::CreateDefaultDestructors()
 				return;
 			objType->compilingDeclaration->evaluatedDestructor = true;
 
+			bool bIsPOD = (objType->flags & asOBJ_VALUE) != 0;
 			bool bNeedDestruct = false;
+
 			if (objType->derivedFrom != nullptr)
 			{
 				if (objType->module != nullptr && objType->module->builder != nullptr)
@@ -907,12 +907,26 @@ void asCBuilder::CreateDefaultDestructors()
 					bNeedDestruct = true;
 			}
 
+			if (objType->beh.destruct != 0)
+			{
+				bIsPOD = false;
+				bNeedDestruct = false;
+			}
+
 			// Initialize each member in the order they were declared
 			int ParentOffset = 0;
 			if (objType->derivedFrom != nullptr)
+			{
 				ParentOffset = objType->derivedFrom->size;
+				if (!(objType->derivedFrom->flags & asOBJ_POD))
+					bIsPOD = false;
+			}
 			else if (objType->shadowType != nullptr)
+			{
 				ParentOffset = objType->basePropertyOffset;
+				if (!(objType->shadowType->GetFlags() & asOBJ_POD))
+					bIsPOD = false;
+			}
 
 			for( asUINT n = 0; n < objType->properties.GetLength(); n++ )
 			{
@@ -929,16 +943,29 @@ void asCBuilder::CreateDefaultDestructors()
 				if (typeInfo->module != nullptr && typeInfo->module->builder != nullptr)
 					ConditionalAddDefaultDestructor(typeInfo->module->builder, typeInfo);
 
-				if( typeInfo->beh.destruct != 0 )
+				if ((typeInfo->flags & asOBJ_VALUE) && !(typeInfo->flags & asOBJ_POD))
 				{
-					bNeedDestruct = true;
-					break;
+					bIsPOD = false;
+
+					// Destructors of types that are marked POD are optional and
+					// don't actually need to be called. This can happen for template
+					// types, for example.
+					if( typeInfo->beh.destruct != 0 )
+						bNeedDestruct = true;
 				}
 			}
+
+			// If an overloaded assignment operator exists, don't consider the struct POD
+			if (objType->beh.copy != 0 && objType->beh.copy != objType->engine->scriptTypeBehaviours.beh.copy)
+				bIsPOD = false;
 
 			if (bNeedDestruct)
 			{
 				builder->AddDefaultDestructor(objType, objType->compilingDeclaration->script);
+			}
+			else if (bIsPOD)
+			{
+				objType->flags |= asOBJ_POD;
 			}
 		}
 	};
@@ -3546,33 +3573,6 @@ void asCBuilder::LayoutClass(sClassDeclaration* decl)
 
 		prop->byteOffset = ot->size;
 		ot->size += propSize;
-	}
-
-	// Check if the struct is POD or not
-	if (bIsPOD)
-	{
-		for( asUINT p = 0; p < ot->properties.GetLength(); p++ )
-		{
-			asCObjectProperty* prop = ot->properties[p];
-
-			if (auto* TypeInfo = prop->type.GetTypeInfo())
-			{
-				if ((TypeInfo->flags & asOBJ_VALUE) && !(TypeInfo->flags & asOBJ_POD))
-				{
-					bIsPOD = false;
-					break;
-				}
-			}
-		}
-
-		// If an overloaded assignment operator exists, don't consider the struct POD
-		if (ot->beh.copy != 0 && ot->beh.copy != engine->scriptTypeBehaviours.beh.copy)
-			bIsPOD = false;
-
-		if (bIsPOD)
-		{
-			ot->flags |= asOBJ_POD;
-		}
 	}
 
 	// Add all properties and methods from the base class

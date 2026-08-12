@@ -71,6 +71,12 @@ struct FASStructOps : UASStruct::ICppStructOps
 		FakeVTable.Capabilities.HasIdentical = (EqualsFunction != nullptr);
 		FakeVTable.Capabilities.HasGetTypeHash = (HashFunction != nullptr);
 		FakeVTable.Capabilities.ComputedPropertyFlags |= (HashFunction != nullptr) ? CPF_HasGetValueTypeHash : CPF_None;
+
+		if ((ScriptType->flags & asOBJ_POD) != 0)
+		{
+			FakeVTable.Capabilities.IsPlainOldData = true;
+			FakeVTable.Capabilities.ComputedPropertyFlags |= CPF_IsPlainOldData;
+		}
 	}
 
 	void SetFromStruct(UASStruct* InStruct)

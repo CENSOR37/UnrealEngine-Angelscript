@@ -628,13 +628,17 @@ void FArrayOperations::Add(FScriptArray& Arr, asCObjectType* Meta, void* Value)
 #endif
 	int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement, Ops->Alignment);
 	void* DestinationAddr = Ops->Get(Arr, AddIndex);
-	if (Ops->bNeedConstruct)
-		Ops->Type.ConstructValue(DestinationAddr);
 
 	if (Ops->bNeedCopy)
+	{
+		if (Ops->bNeedConstruct)
+			Ops->Type.ConstructValue(DestinationAddr);
 		Ops->Type.CopyValue(Value, DestinationAddr);
+	}
 	else
+	{
 		FMemory::Memcpy(DestinationAddr, Value, Ops->NumBytesPerElement);
+	}
 }
 
 void FArrayOperations::Append(FScriptArray& DestinationArray, asCObjectType* Meta, FScriptArray& SourceArray)
@@ -781,13 +785,17 @@ void FArrayOperations::Insert(FScriptArray& Arr, asCObjectType* Meta, void* Valu
 	Arr.Insert(Index, 1, ElementSize, Ops->Alignment);
 
 	void* DestinationAddr = Ops->Get(Arr, Index);
-	if (Ops->bNeedConstruct)
-		Ops->Type.ConstructValue(DestinationAddr);
 
 	if (Ops->bNeedCopy)
+	{
+		if (Ops->bNeedConstruct)
+			Ops->Type.ConstructValue(DestinationAddr);
 		Ops->Type.CopyValue(Value, DestinationAddr);
+	}
 	else
+	{
 		FMemory::Memcpy(DestinationAddr, Value, Ops->NumBytesPerElement);	
+	}
 }
 
 bool FArrayOperations::AddUnique(FScriptArray& Arr, asCObjectType* Meta, void* Value)
@@ -819,13 +827,17 @@ bool FArrayOperations::AddUnique(FScriptArray& Arr, asCObjectType* Meta, void* V
 
 	int32 AddIndex = Arr.Add(1, Ops->NumBytesPerElement, Ops->Alignment);
 	void* DestinationAddr = Ops->Get(Arr, AddIndex);
-	if (Ops->bNeedConstruct)
-		Ops->Type.ConstructValue(DestinationAddr);
 
 	if (Ops->bNeedCopy)
+	{
+		if (Ops->bNeedConstruct)
+			Ops->Type.ConstructValue(DestinationAddr);
 		Ops->Type.CopyValue(Value, DestinationAddr);
+	}
 	else
+	{
 		FMemory::Memcpy(DestinationAddr, Value, Ops->NumBytesPerElement);
+	}
 
 	return true;
 }
@@ -1009,9 +1021,9 @@ void FArrayOperations::SetNumZeroed(FScriptArray& Arr, asCObjectType* Meta, int3
 	InvalidateReferencesToArray(Arr, Ops);
 #endif
 
-	if ((Ops->bNeedDestruct || Ops->bNeedConstruct) && !Ops->bIsObjectPointer)
+	if (Ops->bNeedCopy)
 	{
-		FAngelscriptManager::Throw("SetNumZeroed is not valid for arrays of non-primitive types.");
+		FAngelscriptManager::Throw("SetNumZeroed can only be used on primitive or POD types");
 		return;
 	}
 
@@ -1688,8 +1700,8 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType, asCString* 
 	Ops->NumBytesPerElement = Type.GetValueSize();
 	Ops->Alignment = Type.GetValueAlignment();
 	Ops->Type = Type;
-	Ops->bNeedConstruct = Type.NeedConstruct();
 	Ops->bIsObjectPointer = Type.IsObjectPointer();
+	Ops->bNeedConstruct = !Ops->bIsObjectPointer && Type.NeedConstruct();
 	Ops->bNeedDestruct = Type.NeedDestruct();
 	Ops->bNeedCopy = Type.NeedCopy();
 	Ops->bCanCompare = Type.CanCompare();

@@ -7,6 +7,7 @@
 #include "UObject/Class.h"
 #include "Concepts/GetTypeHashable.h"
 #include "Concepts/EqualityComparable.h"
+#include "Templates/IsPODType.h"
 
 #include "Helper_AngelscriptArguments.h"
 
@@ -38,7 +39,7 @@ template<typename NativeType>
 struct TAngelscriptCppType : public FAngelscriptType
 {
 	bool CanCopy(const FAngelscriptTypeUsage& Usage) const override { return true; }
-	bool NeedCopy(const FAngelscriptTypeUsage& Usage) const override { return true; }
+	bool NeedCopy(const FAngelscriptTypeUsage& Usage) const override { return !TIsPODType<NativeType>::Value; }
 	void CopyValue(const FAngelscriptTypeUsage& Usage, void* SourcePtr, void* DestinationPtr) const override
 	{
 		*(NativeType*)DestinationPtr = *(NativeType*)SourcePtr;

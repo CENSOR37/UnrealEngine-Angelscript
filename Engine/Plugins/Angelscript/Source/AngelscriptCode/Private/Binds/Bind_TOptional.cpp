@@ -10,6 +10,7 @@
 #include "as_context.h"
 #include "as_scriptengine.h"
 #include "as_scriptfunction.h"
+#include "as_objecttype.h"
 #include "EndAngelscriptHeaders.h"
 
 struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
@@ -603,6 +604,11 @@ void CalculateOptionalSize(asCObjectType* TemplateType)
 		TemplateType->alignment = FMath::Max(TemplateType->alignment, TemplateType->templateSubTypes[0].GetAlignment());
 		TemplateType->size = Align(TemplateType->templateSubTypes[0].GetSizeOfVariableBytes() + 1, TemplateType->alignment);
 	}
+
+	if (!Type.NeedCopy())
+		TemplateType->flags |= asOBJ_POD;
+	else
+		TemplateType->flags &= ~asOBJ_POD;
 }
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TOptional(FAngelscriptBinds::EOrder::Early, []

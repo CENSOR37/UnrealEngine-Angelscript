@@ -1563,6 +1563,11 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSubclassOf_Declaration((int32
 	Flags.TemplateType = "<T>";
 	Flags.ExtraFlags = asOBJ_TEMPLATE_SUBTYPE_COVARIANT;
 
+#if !UE_OBJECT_PTR_GC_BARRIER
+	// TSubclassOf is POD if GC barrier code generation is turned off
+	Flags.bPOD = true;
+#endif
+
 	auto TSubclassOf_ = FAngelscriptBinds::ValueClass<TSubclassOf<UObject>>("TSubclassOf<class T>", Flags);
 	TSubclassOf_.Constructor("void f()", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::Construct));
 	TSubclassOf_.Constructor("void f(const TSubclassOf<T>& Other)", FUNC_TRIVIAL(FAngelscriptSubclassOfHelpers::CopyConstruct));
@@ -1793,6 +1798,12 @@ struct FSubclassOfType : TAngelscriptCppType<TSubclassOf<UObject>>
 		}
 
 		return true;
+	}
+
+	bool NeedCopy(const FAngelscriptTypeUsage& Usage) const override
+	{
+		// TSubclassOf is POD if GC barrier code generation is turned off
+		return UE_OBJECT_PTR_GC_BARRIER;
 	}
 };
 
@@ -2365,6 +2376,12 @@ struct FWeakObjectPtrType : TAngelscriptCppType<TWeakObjectPtr<UObject>>
 
 		return FUObjectType::FillObjectDebuggerMember(Object, Member, Value);
 	}
+
+	bool NeedCopy(const FAngelscriptTypeUsage& Usage) const override
+	{
+		// TWeakObjectPtr is just some ints, and can be copied using memcpy
+		return false;
+	}
 };
 
 asITypeInfo* FWeakObjectPtrType::BaseTypeInfo = nullptr;
@@ -2376,6 +2393,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TWeakObjectPtr_Declaration((in
 {
 	FBindFlags Flags;
 	Flags.bTemplate = true;
+	Flags.bPOD = true;
 	Flags.TemplateType = "<T>";
 	Flags.ExtraFlags = asOBJ_TEMPLATE_SUBTYPE_COVARIANT;
 
