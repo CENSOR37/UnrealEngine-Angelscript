@@ -152,12 +152,16 @@ bool FAngelscriptManager::ShouldInitializeThreaded()
 
 void FAngelscriptManager::Initialize()
 {
+	AS_LLM_SCOPE
+
 	PreInitialize_GameThread();
 
 	if (ShouldInitializeThreaded())
 	{
 		volatile bool bInitializationDone = false;
 		AsyncTask(ENamedThreads::AnyHiPriThreadHiPriTask, [&] {
+			AS_LLM_SCOPE
+
 			FGCScopeGuard GCLock;
 
 			auto* RealGameThreadTLD = GameThreadTLD;
