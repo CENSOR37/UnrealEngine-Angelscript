@@ -499,19 +499,21 @@ struct FAngelscriptMapType : public FAngelscriptType
 		FCppForm CppInnerValue;
 		if (bNativizeAllowed && Usage.SubTypes[0].GetCppForm(CppInnerKey) && Usage.SubTypes[1].GetCppForm(CppInnerValue))
 		{
-			if (CppInnerKey.CppType.Len() != 0 && CppInnerValue.CppType.Len() != 0
-				&& !CppInnerKey.bDisallowNativeNest && !CppInnerValue.bDisallowNativeNest)
+			if (!CppInnerKey.bDisallowNativeNest && !CppInnerValue.bDisallowNativeNest)
 			{
-				OutCppForm.CppType = FString::Printf(TEXT("TMap<%s,%s>"), *CppInnerKey.CppType, *CppInnerValue.CppType);
-				OutCppForm.CppHeader = CppInnerKey.CppHeader + TEXT("\n") + CppInnerValue.CppHeader;
-			}
+				if (CppInnerKey.CppType.Len() != 0 && CppInnerValue.CppType.Len() != 0)
+				{
+					OutCppForm.CppType = FString::Printf(TEXT("TMap<%s,%s>"), *CppInnerKey.CppType, *CppInnerValue.CppType);
+					OutCppForm.CppHeader = CppInnerKey.CppHeader + TEXT("\n") + CppInnerValue.CppHeader;
+				}
 
-			FString KeyGeneric = CppInnerKey.CppGenericType.Len() != 0 ? CppInnerKey.CppGenericType : CppInnerKey.CppType;
-			FString ValueGeneric = CppInnerValue.CppGenericType.Len() != 0 ? CppInnerValue.CppGenericType : CppInnerValue.CppType;
+				FString KeyGeneric = CppInnerKey.CppGenericType.Len() != 0 ? CppInnerKey.CppGenericType : CppInnerKey.CppType;
+				FString ValueGeneric = CppInnerValue.CppGenericType.Len() != 0 ? CppInnerValue.CppGenericType : CppInnerValue.CppType;
 
-			if (KeyGeneric.Len() != 0 && ValueGeneric.Len() != 0)
-			{
-				OutCppForm.CppGenericType = FString::Printf(TEXT("TMap<%s,%s>"), *KeyGeneric, *ValueGeneric);
+				if (KeyGeneric.Len() != 0 && ValueGeneric.Len() != 0)
+				{
+					OutCppForm.CppGenericType = FString::Printf(TEXT("TMap<%s,%s>"), *KeyGeneric, *ValueGeneric);
+				}
 			}
 		}
 
