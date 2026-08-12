@@ -527,4 +527,14 @@ struct FSetIterator
 
 		return Ops->GetElement(*Set, Index);
 	}
+
+	void* Iterate()
+	{
+		if (NextIndex == -1)
+			return nullptr;
+
+		uint32 ReturnIndex = NextIndex;
+		NextIndex = Ops->FindNextIndex(*Set, ReturnIndex);
+		return Ops->GetElement(*Set, ReturnIndex);
+	}
 };

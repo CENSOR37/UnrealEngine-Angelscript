@@ -4720,6 +4720,62 @@ asCScriptNode *asCParser::ParseFor()
 		return node;
 	}
 
+	sToken afterType;
+	if (IsType(afterType) && afterType.type == ttIdentifier)
+	{
+		SetPos(afterType.pos);
+
+		sToken itIdentifier;
+		GetToken(&itIdentifier);
+
+		if (itIdentifier.type == ttAmp)
+			GetToken(&itIdentifier);
+
+		sToken rangeSep;
+		GetToken(&rangeSep);
+
+		RewindTo(&t);
+		GetToken(&t);
+
+		if (itIdentifier.type == ttIdentifier && rangeSep.type == ttColon)
+		{
+			node->nodeType = snForRange;
+
+			node->AddChildLast(ParseType(true, false, true));
+			if( isSyntaxError ) return node;
+
+			node->AddChildLast(ParseTypeMod(false));
+			if( isSyntaxError ) return node;
+
+			node->AddChildLast(ParseIdentifier());
+			if( isSyntaxError ) return node;
+
+			GetToken(&t);
+			if (t.type != ttColon)
+			{
+				Error(ExpectedToken("^"), &t);
+				Error(InsteadFound(t), &t);
+				return node;
+			}
+
+			node->AddChildLast(ParseCondition());
+			if( isSyntaxError ) return node;
+
+			GetToken(&t);
+			if( t.type != ttCloseParanthesis )
+			{
+				Error(ExpectedToken(")"), &t);
+				Error(InsteadFound(t), &t);
+				return node;
+			}
+
+			node->AddChildLast(ParseStatement());
+
+			return node;
+		}
+	}
+
+
 	if( IsVarDecl() )
 		node->AddChildLast(ParseDeclaration());
 	else

@@ -687,6 +687,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSet((int32)FAngelscriptBinds:
 	TSetIterator_.Method("TSetIterator<T>& opAssign(const TSetIterator<T>& Other)", METHOD_TRIVIAL(FSetIterator, Assignment));
 	TSetIterator_.Property("bool CanProceed", &FSetIterator::bCanProceed);
 	TSetIterator_.Method("const T& Proceed()", METHOD(FSetIterator, Proceed));
+	TSetIterator_.Method("const T& Iterate()", METHOD(FSetIterator, Iterate));
 
 	auto SetConstIteratorType = MakeShared<FAngelscriptSetConstIteratorType>();
 	FAngelscriptType::Register(SetConstIteratorType);
@@ -701,6 +702,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TSet((int32)FAngelscriptBinds:
 	TSetConstIterator_.Method("TSetConstIterator<T>& opAssign(const TSetConstIterator<T>& Other)", METHOD_TRIVIAL(FSetIterator, Assignment));
 	TSetConstIterator_.Property("bool CanProceed", &FSetIterator::bCanProceed);
 	TSetConstIterator_.Method("const T& Proceed()", METHOD(FSetIterator, Proceed));
+	TSetConstIterator_.Method("const T& Iterate()", METHOD(FSetIterator, Iterate));
 
 	TSet_.Method("TSetIterator<T> Iterator()", FUNC_TRIVIAL(FSetIterator::Create));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();

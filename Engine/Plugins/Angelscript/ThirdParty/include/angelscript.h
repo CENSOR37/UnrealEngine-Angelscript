@@ -1667,8 +1667,10 @@ enum asEBCInstr
 	asBC_PshVMemRef		= 217,
 	asBC_PshThisMemRef		= 218,
 	asBC_PSFVMemRef		= 219,
+	asBC_JNullR		= 220,
+	asBC_JNonNullR		= 221,
 
-	asBC_MAXBYTECODE	= 220,
+	asBC_MAXBYTECODE	= 222,
 
 	// Temporary tokens. Can't be output to the final program
 	asBC_VarDecl		= 251,
@@ -1984,9 +1986,9 @@ const asSBCInfo asBCInfo[256] =
 	asBCINFO(PshVMemRef,		rW_W_DW_ARG,		AS_PTR_SIZE),
 	asBCINFO(PshThisMemRef,		W_DW_ARG,			AS_PTR_SIZE),
 	asBCINFO(PSFVMemRef,		rW_W_DW_ARG,		AS_PTR_SIZE),
+	asBCINFO(JNullR,		DW_ARG,			0),
+	asBCINFO(JNonNullR,		DW_ARG,			0),
 
-	asBCINFO_DUMMY(220),
-	asBCINFO_DUMMY(221),
 	asBCINFO_DUMMY(222),
 	asBCINFO_DUMMY(223),
 	asBCINFO_DUMMY(224),

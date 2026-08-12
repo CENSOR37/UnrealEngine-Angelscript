@@ -576,6 +576,101 @@ void FScriptFunctionNativeForm::BindTArrayIteratorProceed(FAngelscriptBinds& Bin
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTArrayIteratorProceed());
 }
 
+struct FScriptNativeTArrayIteratorIterate : public FScriptFunctionNativeForm
+{
+	FScriptNativeTArrayIteratorIterate()
+	{
+	}
+
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
+	{
+		return true;
+	}
+
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return true;
+	}
+
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		check(Context.ObjectAddress.Len() != 0);
+		check(Context.ReturnValueAddress.Len() == 0);
+		check(Context.ArgumentValues.Num() == 0);
+		check(Context.ObjectType.Usage.SubTypes.Num() == 1);
+
+		FNativeFunctionCall Call;
+		Call.Header = TEXT("#include \"AngelscriptBinds/Bind_TArray_Structs.h\"");
+		Call.ReturnValue = TEXT("ElementRef");
+
+		FString SubTypeStr;
+
+		FAngelscriptType::FCppForm SubTypeNativeForm;
+		if (Context.ObjectType.Usage.SubTypes[0].GetCppForm(SubTypeNativeForm))
+		{
+			if (!SubTypeNativeForm.CppType.IsEmpty())
+				SubTypeStr = SubTypeNativeForm.CppType;
+			else if (!SubTypeNativeForm.CppGenericType.IsEmpty())
+				SubTypeStr = SubTypeNativeForm.CppGenericType;
+		}
+
+		JITContext.Line("FArrayIterator* It = (FArrayIterator*){0};", Context.ObjectAddress);
+
+		bool bConsumedLoopJump = false;
+		if (JITContext.Instructions.IsValidIndex(JITContext.CurrentInstructionIndex+1))
+		{
+			auto& NextInstr = JITContext.Instructions[JITContext.CurrentInstructionIndex+1];
+			asEBCInstr NextInstrBC = JITContext.GetInstr(NextInstr.BC);
+			if (NextInstr.ReceivedJumps.IsEmpty() && NextInstrBC == asBC_JNullR)
+			{
+				NextInstr.bElideJump = true;
+				bConsumedLoopJump = true;
+
+				JITContext.PopMultiple(Context.StackOffset);
+				JITContext.MaterializeWholeStack();
+				Call.bHandledStackPop = true;
+
+				JITContext.Line("if (It->Index >= (uint32)It->Array->Num()) {");
+				JITContext.Jump(JITContext.Instructions[NextInstr.JumpTargets[0]]);
+				JITContext.Line("}");
+
+				if (SubTypeStr.IsEmpty())
+					JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Stride_Unchecked(*It->Array, It->Stride, It->Index);");
+				else
+					JITContext.Line("void* ElementRef = FArrayOperations::OpIndex_Stride_Unchecked(*It->Array, sizeof({0}), It->Index);", SubTypeStr);
+
+				JITContext.Line("SCRIPT_ASSUME_NOT_NULL(ElementRef);");
+			}
+		}
+
+		if (!bConsumedLoopJump)
+		{
+			JITContext.Line("void* ElementRef = nullptr;");
+			JITContext.Line("if (It->Index < (uint32)It->Array->Num()) {");
+
+			if (SubTypeStr.IsEmpty())
+				JITContext.Line("ElementRef = FArrayOperations::OpIndex_Stride_Unchecked(*It->Array, It->Stride, It->Index);");
+			else
+				JITContext.Line("ElementRef = FArrayOperations::OpIndex_Stride_Unchecked(*It->Array, sizeof({0}), It->Index);", SubTypeStr);
+
+			JITContext.Line("SCRIPT_ASSUME_NOT_NULL(ElementRef);");
+			JITContext.Line("}");
+		}
+
+		JITContext.Line("It->Index++;");
+		JITContext.bNewValueRegisterIsNonNullPtr = true;
+
+		return Call;
+	}
+};
+
+void FScriptFunctionNativeForm::BindTArrayIteratorIterate(FAngelscriptBinds& Binds)
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeTArrayIteratorIterate());
+}
+
 struct FScriptNativeTemplateInstantiation : public FScriptFunctionNativeForm
 {
 	const ANSICHAR* Name;

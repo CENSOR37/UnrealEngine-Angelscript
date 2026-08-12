@@ -1510,6 +1510,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	TArrayIterator_.Method("T& Proceed()", FUNC_NOJIT(FArrayIterator::Proceed));
 	SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(TArrayIterator_);
 
+	TArrayIterator_.Method("T& Iterate()", FUNC_NOJIT(FArrayIterator::Iterate));
+	SCRIPT_NATIVE_TARRAY_ITERATOR_ITERATE(TArrayIterator_);
+
 	auto TArrayConstIterator_ = FAngelscriptBinds::ValueClass<FArrayIterator>("TArrayConstIterator<class T>", ItFlags);
 #if AS_ITERATOR_DEBUGGING
 	TArrayConstIterator_.Destructor("void f()", FUNC_NOJIT(FArrayIterator::Destruct));
@@ -1521,6 +1524,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 
 	TArrayConstIterator_.Method("const T& Proceed()", FUNC_NOJIT(FArrayIterator::Proceed));
 	SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(TArrayConstIterator_);
+
+	TArrayConstIterator_.Method("const T& Iterate()", FUNC_NOJIT(FArrayIterator::Iterate));
+	SCRIPT_NATIVE_TARRAY_ITERATOR_ITERATE(TArrayConstIterator_);
 
 	TArray_.Method("TArrayIterator<T> Iterator()", FUNC_NOJIT(FArrayIterator::Create));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
@@ -1593,6 +1599,18 @@ void* FArrayIterator::Proceed()
 	uint32 RetIndex = Index;
 	Index += 1;
 	bCanProceed = Index < Num;
+
+	return (void*)((SIZE_T)Array->GetData() + ((SIZE_T)Stride * RetIndex));
+}
+
+void* FArrayIterator::Iterate()
+{
+	uint32 Num = (uint32)Array->Num();
+	if (Index >= Num)
+		return nullptr;
+
+	uint32 RetIndex = Index;
+	Index += 1;
 
 	return (void*)((SIZE_T)Array->GetData() + ((SIZE_T)Stride * RetIndex));
 }

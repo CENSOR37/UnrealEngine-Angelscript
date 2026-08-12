@@ -3416,97 +3416,7 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 		}
 		else
 		{
-			// skip variables that start with _, they are internal and are assumed to not care about shadowing
-			if (name.GetLength() >= 1 && name[0] != '_')
-			{
-				// Warn if this variable hides another variable in a higher scope
-				if (variables->parent && variables->parent->GetVariable(name.AddressOf()))
-				{
-					asCString str;
-					str.Format(TXT_s_HIDES_VAR_IN_OUTER_SCOPE, name.AddressOf());
-					Warning(str, node);
-				}
-
-				// Warn if this variable is also declared in the class
-				if (auto* objType = outFunc->objectType)
-				{
-					if (objType->GetFirstProperty(name.AddressOf()) != nullptr)
-					{
-						asCString str;
-						str.Format("Variable '%s' shadows property from the class scope", name.AddressOf());
-						Warning(str, node);
-					}
-				}
-
-				// Warn if the variable shadows a getter or setter in the class
-				if (auto* objType = outFunc->objectType)
-				{
-					asCString getName = AS_GET_PREFIX + name;
-					asCString setName = AS_SET_PREFIX + name;
-
-					bool foundGetter = false;
-					bool foundSetter = false;
-
-					objType->FindMethodUntil(getName.AddressOf(), [&](asCScriptFunction* getterFunc)
-					{
-						if (!getterFunc->IsProperty())
-							return false;
-
-						bool isValidGetter = true;
-						for (asUINT i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
-						{
-							if (i >= getterFunc->defaultArgs.GetLength() || getterFunc->defaultArgs[i] == nullptr)
-							{
-								isValidGetter = false;
-								break;
-							}
-						}
-
-						if (isValidGetter)
-						{
-							foundGetter = true;
-							return true;
-						}
-						return false;
-					});
-
-					objType->FindMethodUntil(setName.AddressOf(), [&](asCScriptFunction* setterFunc)
-					{
-						if (!setterFunc->IsProperty())
-							return false;
-
-						bool isValidSetter = true;
-						for (asUINT i = 1, ParamCount = setterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
-						{
-							if (i >= setterFunc->defaultArgs.GetLength() || setterFunc->defaultArgs[i] == nullptr)
-							{
-								isValidSetter = false;
-								break;
-							}
-						}
-
-						if (isValidSetter)
-						{
-							foundSetter = true;
-							return true;
-						}
-						return false;
-					});
-
-					if (foundGetter)
-					{
-						asCString str;
-						str.Format("Variable '%s' shadows get accessor '%s' from the class scope", name.AddressOf(), getName.AddressOf());
-						Warning(str, node);
-					}
-					else if (foundSetter)
-					{
-						asCString str;
-						str.Format("Variable '%s' shadows set accessor '%s' from the class scope", name.AddressOf(), setName.AddressOf());
-						Warning(str, node);
-					}
-				}
-			}
+			CheckVariableNameForShadowing(name, node);
 		}
 
 		// Add marker that the variable has been declared
@@ -3562,6 +3472,101 @@ void asCCompiler::CompileDeclaration(asCScriptNode *decl, asCByteCode *bc)
 	}
 
 	bc->OptimizeLocally(tempVariableOffsets);
+}
+
+void asCCompiler::CheckVariableNameForShadowing(const asCString& name, asCScriptNode* node)
+{
+	// skip variables that start with _, they are internal and are assumed to not care about shadowing
+	if (name.GetLength() >= 1 && name[0] != '_')
+	{
+		// Warn if this variable hides another variable in a higher scope
+		if (variables->parent && variables->parent->GetVariable(name.AddressOf()))
+		{
+			asCString str;
+			str.Format(TXT_s_HIDES_VAR_IN_OUTER_SCOPE, name.AddressOf());
+			Warning(str, node);
+		}
+
+		// Warn if this variable is also declared in the class
+		if (auto* objType = outFunc->objectType)
+		{
+			if (objType->GetFirstProperty(name.AddressOf()) != nullptr)
+			{
+				asCString str;
+				str.Format("Variable '%s' shadows property from the class scope", name.AddressOf());
+				Warning(str, node);
+			}
+		}
+
+		// Warn if the variable shadows a getter or setter in the class
+		if (auto* objType = outFunc->objectType)
+		{
+			asCString getName = AS_GET_PREFIX + name;
+			asCString setName = AS_SET_PREFIX + name;
+
+			bool foundGetter = false;
+			bool foundSetter = false;
+
+			objType->FindMethodUntil(getName.AddressOf(), [&](asCScriptFunction* getterFunc)
+			{
+				if (!getterFunc->IsProperty())
+					return false;
+
+				bool isValidGetter = true;
+				for (asUINT i = 0, ParamCount = getterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
+				{
+					if (i >= getterFunc->defaultArgs.GetLength() || getterFunc->defaultArgs[i] == nullptr)
+					{
+						isValidGetter = false;
+						break;
+					}
+				}
+
+				if (isValidGetter)
+				{
+					foundGetter = true;
+					return true;
+				}
+				return false;
+			});
+
+			objType->FindMethodUntil(setName.AddressOf(), [&](asCScriptFunction* setterFunc)
+			{
+				if (!setterFunc->IsProperty())
+					return false;
+
+				bool isValidSetter = true;
+				for (asUINT i = 1, ParamCount = setterFunc->parameterTypes.GetLength(); i < ParamCount; ++i)
+				{
+					if (i >= setterFunc->defaultArgs.GetLength() || setterFunc->defaultArgs[i] == nullptr)
+					{
+						isValidSetter = false;
+						break;
+					}
+				}
+
+				if (isValidSetter)
+				{
+					foundSetter = true;
+					return true;
+				}
+				return false;
+			});
+
+			if (foundGetter)
+			{
+				asCString str;
+				str.Format("Variable '%s' shadows get accessor '%s' from the class scope", name.AddressOf(), getName.AddressOf());
+				Warning(str, node);
+			}
+			else if (foundSetter)
+			{
+				asCString str;
+				str.Format("Variable '%s' shadows set accessor '%s' from the class scope", name.AddressOf(), setName.AddressOf());
+				Warning(str, node);
+			}
+		}
+	}
 }
 
 // Returns true if the initialization expression is a constant expression
@@ -4917,6 +4922,8 @@ void asCCompiler::CompileStatement(asCScriptNode *statement, FStopCondition& sto
 		CompileIfStatement(statement, stopCondition, bc);
 	else if( statement->nodeType == snFor )
 		CompileForStatement(statement, bc);
+	else if( statement->nodeType == snForRange )
+		CompileForRangeStatement(statement, bc);
 	else if( statement->nodeType == snWhile )
 		CompileWhileStatement(statement, bc);
 	else if( statement->nodeType == snDoWhile )
@@ -5705,6 +5712,326 @@ void asCCompiler::CompileForStatement(asCScriptNode *fnode, asCByteCode *bc)
 	else
 		bc->AddCode(&expr.bc);
 
+	bc->Label((short)afterLabel);
+
+	continueLabels.PopLast();
+	breakLabels.PopLast();
+
+	// Deallocate variables in this block, in reverse order
+	for( int n = (int)variables->variables.GetLength() - 1; n >= 0; n-- )
+	{
+		sVariable *v = variables->variables[n];
+
+		// Call variable destructors here, for variables not yet destroyed
+		CallDestructor(v->type, v->stackOffset, v->onHeap, bc);
+
+		// Don't deallocate function parameters
+		if( v->stackOffset > 0 )
+			DeallocateVariable(v->stackOffset);
+	}
+
+	for (asUINT i = StartIndexTempVariableDeallocs; i < DelayedTempVariableDeallocs.GetLength(); ++i)
+		ReleaseTemporaryVariable(DelayedTempVariableDeallocs[i], bc);
+	DelayedTempVariableDeallocs.SetLength(StartIndexTempVariableDeallocs);
+
+	RemoveVariableScope();
+	bc->Block(false);
+
+	UndoInitializedVariables(BlockInitializedVariables);
+	bRecordInitializedVariables = bPrevRecordInitializedVariables;
+	BlockInitializedVariables = MoveTemp(PrevInitializedVariables);
+}
+
+void asCCompiler::CompileForRangeStatement(asCScriptNode *fnode, asCByteCode *bc)
+{
+	// Add a variable scope that will be used by CompileBreak/Continue to know where to stop deallocating variables
+	AddVariableScope(true, true);
+
+	int afterLabel = nextLabel++;
+	int continueLabel = nextLabel++;
+
+	continueLabels.PushLast(continueLabel);
+	breakLabels.PushLast(afterLabel);
+
+	FBlockInitializedVariables PrevInitializedVariables = MoveTemp(BlockInitializedVariables);
+	bool bPrevRecordInitializedVariables = bRecordInitializedVariables;
+	bRecordInitializedVariables = true;
+
+	//---------------------------------------
+	// Compile the initialization statement
+	asCExprContext initContext(builder);
+	asCScriptNode* iterableNode = fnode->firstChild->next->next->next;
+	int iteratorVariable = 0;
+
+	bDelayTempVariableDeallocs = true;
+	asUINT StartIndexTempVariableDeallocs = DelayedTempVariableDeallocs.GetLength();
+
+	LineInstr(&initContext.bc, iterableNode->tokenPos);
+	CompileCondition(iterableNode, &initContext);
+	ProcessPropertyGetAccessor(&initContext, iterableNode);
+
+	asCScriptFunction* createIteratorFunc = nullptr;
+	asCScriptFunction* iterateFunc = nullptr;
+
+	if (initContext.type.dataType.IsObject())
+	{
+		asCObjectType* ot = CastToObjectType(initContext.type.dataType.GetTypeInfo());
+		bool isConst = initContext.type.dataType.IsObjectConst();
+
+		ot->FindMethod("Iterator", [&](asCScriptFunction* func)
+		{
+			if (func->parameterTypes.GetLength() == 0 &&
+				func->returnType.IsObject() &&
+				(isConst == func->IsReadOnly()))
+			{
+				createIteratorFunc = func;
+			}
+		});
+
+		// If we can't find an iterator that matches constness, try to use
+		// a const iterator even if the object isn't const
+		if( !isConst && createIteratorFunc == nullptr)
+		{
+			ot->FindMethod("Iterator", [&](asCScriptFunction* func)
+			{
+				if (func->parameterTypes.GetLength() == 0 &&
+					func->returnType.IsObject() &&
+					func->IsReadOnly())
+				{
+					createIteratorFunc = func;
+				}
+			});
+		}
+
+		if (createIteratorFunc != nullptr && createIteratorFunc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+			createIteratorFunc = engine->GenerateTemplateFunction(ot, createIteratorFunc);
+	}
+
+	if (createIteratorFunc != nullptr)
+	{
+		asCArray<asCExprContext*> args;
+		MakeFunctionCall(&initContext, createIteratorFunc->GetId(), CastToObjectType(initContext.type.dataType.GetTypeInfo()), args, iterableNode);
+		ConvertToVariable(&initContext);
+
+		if (initContext.type.dataType.IsObject())
+		{
+			asCObjectType* ot = CastToObjectType(initContext.type.dataType.GetTypeInfo());
+			ot->FindMethod("Iterate", [&](asCScriptFunction* func)
+			{
+				if (func->parameterTypes.GetLength() == 0 && func->returnType.IsReference())
+					iterateFunc = func;
+			});
+
+			if (iterateFunc != nullptr && iterateFunc->traits.GetTrait(asTRAIT_GENERIC_TEMPLATE_FUNCTION))
+				iterateFunc = engine->GenerateTemplateFunction(ot, iterateFunc);
+		}
+
+		iteratorVariable = initContext.type.stackOffset;
+		DelayedTempVariableDeallocs.PushLast(iteratorVariable);
+
+		initContext.bc.Instr(asBC_PopPtr);
+	}
+	else
+	{
+		Error("Range-based for value is not iterable", iterableNode);
+	}
+
+	int IteratorVariable = initContext.type.stackOffset;
+
+	ProcessDeferredParams(&initContext);
+	initContext.bc.OptimizeLocally(tempVariableOffsets);
+
+	bDelayTempVariableDeallocs = false;
+
+	//-----------------------------------
+	// Compile the condition statement
+	asCExprContext conditionContext(builder);
+	LineInstr(&conditionContext.bc, iterableNode->tokenPos);
+
+	int ElementVariableStackOffset = -1;
+	if (iterateFunc != nullptr)
+	{
+		asCExprContext iterateContext(builder);
+		iterateContext.bc.InstrSHORT(asBC_PSF, (short)iteratorVariable);
+		iterateContext.type.SetVariable(initContext.type.dataType, iteratorVariable, false);
+
+		asCArray<asCExprContext*> args;
+		MakeFunctionCall(&iterateContext, iterateFunc->GetId(), iterateFunc->objectType, args, iterableNode);
+
+		asCScriptNode* varTypeNode = fnode->firstChild;
+		asCScriptNode* varTypeModsNode = fnode->firstChild->next;
+		asCScriptNode* varNameNode = fnode->firstChild->next->next;
+
+		asCDataType type = builder->CreateDataTypeFromNode(varTypeNode, script, outFunc->nameSpace, false, outFunc->objectType);
+		type = builder->ModifyDataTypeFromNode(type, varTypeModsNode, script, nullptr, nullptr);
+
+		if (type.IsAuto())
+		{
+			bool isAutoReference = type.IsReference();
+			type = iterateContext.type.dataType;
+			type.MakeReference(isAutoReference);
+		}
+
+		if (!type.IsReference())
+		{
+			if (type.IsNonPrimitiveValueType())
+				type.MakeReference(true);
+			type.MakeReadOnly(true);
+		}
+
+		// Is the type allowed?
+		if( !type.CanBeInstantiated() )
+		{
+			asCString str;
+			if( type.IsAbstractClass() )
+				str.Format(TXT_ABSTRACT_CLASS_s_CANNOT_BE_INSTANTIATED, type.Format(outFunc->nameSpace).AddressOf());
+			else if( type.IsInterface() )
+				str.Format(TXT_INTERFACE_s_CANNOT_BE_INSTANTIATED, type.Format(outFunc->nameSpace).AddressOf());
+			else
+				// TODO: Improve error message to explain why
+				str.Format(TXT_DATA_TYPE_CANT_BE_s, type.Format(outFunc->nameSpace).AddressOf());
+			Error(str, varTypeNode);
+		}
+
+		if (!type.IsReference() && type.IsReferenceType() && iterateFunc->returnType.IsReferenceType())
+		{
+			if (!CastToObjectType(iterateFunc->returnType.GetTypeInfo())->DerivesOrShadows(type.GetTypeInfo()))
+			{
+				asCString str;
+				str.Format("Cannot initialize variable of type %s with reference of type %s from iterator.",
+					type.Format(outFunc->nameSpace).AddressOf(),
+					iterateFunc->returnType.Format(outFunc->nameSpace).AddressOf()
+				);
+				Error(str, varTypeNode);
+			}
+		}
+		else
+		{
+			if (type.GetTypeInfo() != iterateFunc->returnType.GetTypeInfo()
+				|| type.GetTokenType() != iterateFunc->returnType.GetTokenType())
+			{
+				asCString str;
+				str.Format("Cannot initialize variable of type %s with reference of type %s from iterator.",
+					type.Format(outFunc->nameSpace).AddressOf(),
+					iterateFunc->returnType.Format(outFunc->nameSpace).AddressOf()
+				);
+				Error(str, varTypeNode);
+			}
+		}
+
+		if (iterateFunc->returnType.IsReadOnly() && !type.IsReadOnly() && type.IsReference())
+		{
+			asCString str;
+			str.Format("Cannot initialize reference variable of type %s with const reference from iterator.",
+				type.Format(outFunc->nameSpace).AddressOf()
+			);
+			Error(str, varTypeNode);
+		}
+
+		if (type.GetTypeInfo() && (type.GetTypeInfo()->flags & asOBJ_DISALLOW_LOCAL_VALUE) && !type.IsReference())
+		{
+			asCString str;
+			str.Format("Values of type %s cannot be local variables", type.Format(outFunc->nameSpace).AddressOf());
+			Error(str, varTypeNode);
+		}
+
+		// Get the name of the identifier
+		asCString name(&script->code[varNameNode->tokenPos], varNameNode->tokenLength);
+		int offset = AllocateVariable(type, false, false, true);
+		if( variables->DeclareVariable(name.AddressOf(), type, offset, IsVariableOnHeap(offset)) < 0 )
+		{
+			asCString str;
+			str.Format(TXT_s_ALREADY_DECLARED, name.AddressOf());
+			Error(str, varNameNode);
+		}
+
+		CheckVariableNameForShadowing(name, varNameNode);
+
+		// Add marker that the variable has been declared
+		bc->VarDecl((int)outFunc->scriptData->variables.GetLength());
+		outFunc->AddVariable(name, type, offset);
+
+		if (auto* TypeInfo = type.GetTypeInfo())
+		{
+			builder->MarkDependency(TypeInfo, varTypeNode, script);
+			if (!outFunc->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
+				builder->CheckEditorOnlyType(TypeInfo, varTypeNode, script);
+		}
+
+		if (!iterateFunc->returnType.IsPrimitive())
+			iterateContext.bc.Instr(asBC_PopPtr);
+		iterateContext.bc.InstrDWORD(asBC_JNullR, afterLabel);
+
+		if (type.IsReference())
+		{
+			MergeExprBytecodeAndType(&conditionContext, &iterateContext);
+			conditionContext.bc.InstrSHORT(asBC_CpyRtoV8, (short)offset);
+#if AS_REFERENCE_DEBUGGING
+			initContext.bc.InstrSHORT(asBC_TrackRef, (short)offset);
+#endif
+		}
+		else if (type.IsReferenceType())
+		{
+			iterateContext.bc.Instr(asBC_PshRPtr);
+			iterateContext.bc.Instr(asBC_RDSPtr);
+			iterateContext.bc.InstrSHORT(asBC_RefCpyV, (short)offset);
+
+			MergeExprBytecodeAndType(&conditionContext, &iterateContext);
+		}
+		else
+		{
+			asCExprContext assignmentContext(builder);
+			check(type.IsPrimitive());
+
+			assignmentContext.type.SetVariable(type, offset, false);
+			assignmentContext.type.dataType.MakeReadOnly(false);
+			assignmentContext.type.isLValue = true;
+
+			DoAssignment(&conditionContext, &assignmentContext, &iterateContext, iterableNode, iterableNode, ttAssignment, iterableNode);
+
+			if (!conditionContext.type.dataType.IsPrimitive())
+				conditionContext.bc.Instr(asBC_PopPtr);
+		}
+
+		ProcessDeferredParams(&conditionContext);
+		conditionContext.bc.OptimizeLocally(tempVariableOffsets);
+
+		ElementVariableStackOffset = offset;
+	}
+	else
+	{
+		Error("Range-based iterator is not iterable", iterableNode);
+	}
+
+	//------------------------------
+	// Compile loop statement
+	FStopCondition stopCondition;
+	asCByteCode forBC(builder);
+	CompileStatement(fnode->lastChild, stopCondition, &forBC);
+
+	if( fnode->lastChild->nodeType == snExpressionStatement && fnode->lastChild->firstChild == 0 )
+	{
+		// Don't allow  for ( expr );
+		Error("For with empty statement", fnode->lastChild);
+	}
+
+	//-------------------------------
+	// Join the code pieces
+	bc->Block(true);
+	bc->AddCode(&initContext.bc);
+
+	// Add a suspend bytecode inside the loop to guarantee
+	// that the application can suspend the execution
+	bc->Instr(asBC_SUSPEND);
+	bc->InstrPTR(asBC_JitEntry, 0);
+
+	bc->Label((short)continueLabel);
+	bc->AddCode(&conditionContext.bc);
+
+	LineInstr(bc, fnode->lastChild->tokenPos);
+	bc->AddCode(&forBC);
+
+	bc->InstrDWORD(asBC_JMP, continueLabel);
 	bc->Label((short)afterLabel);
 
 	continueLabels.PopLast();

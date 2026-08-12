@@ -96,6 +96,7 @@ enum eScriptNode
 	snAccessDeclaration,
 	snClassDefaultStatement,
 	snFallthrough,
+	snForRange,
 };
 
 struct sToken

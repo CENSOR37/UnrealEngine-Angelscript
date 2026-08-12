@@ -52,6 +52,7 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 
 	static void BindTArrayIteratorCreate(FAngelscriptBinds& Binds);
 	static void BindTArrayIteratorProceed(FAngelscriptBinds& Binds);
+	static void BindTArrayIteratorIterate(FAngelscriptBinds& Binds);
 	static void BindTArrayIndex(FAngelscriptBinds& Binds);
 
 	static void BindTemplateInstantiatedCall(FAngelscriptBinds& Binds, const ANSICHAR* Name, bool bTrivial, bool bNeedsCompare, bool bNeedsCopy, bool bNeedsHash);
@@ -78,6 +79,7 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_TARRAY_INDEX(Binds) FScriptFunctionNativeForm::BindTArrayIndex(Binds)
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(Binds) FScriptFunctionNativeForm::BindTArrayIteratorCreate(Binds)
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) FScriptFunctionNativeForm::BindTArrayIteratorProceed(Binds)
+#define SCRIPT_NATIVE_TARRAY_ITERATOR_ITERATE(Binds) FScriptFunctionNativeForm::BindTArrayIteratorIterate(Binds)
 #define SCRIPT_NATIVE_DELEGATE_EXECUTE() FScriptFunctionNativeForm::BindDelegateExecute()
 #define SCRIPT_NATIVE_MULTICAST_EXECUTE() FScriptFunctionNativeForm::BindMulticastExecute()
 #define SCRIPT_NATIVE_PUSH_ARG() FScriptFunctionNativeForm::BindPushArg()
@@ -105,6 +107,7 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_TARRAY_INDEX(Binds) 
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_CREATE(Binds) 
 #define SCRIPT_NATIVE_TARRAY_ITERATOR_PROCEED(Binds) 
+#define SCRIPT_NATIVE_TARRAY_ITERATOR_ITERATE(Binds) 
 #define SCRIPT_NATIVE_TEMPLATED_CALL(Binds, Name, Trivial) 
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(Binds, Name, Trivial) 
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(Binds, Name, Trivial) 

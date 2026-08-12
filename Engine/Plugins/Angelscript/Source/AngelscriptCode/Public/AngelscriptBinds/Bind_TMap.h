@@ -592,6 +592,16 @@ struct FMapIterator
 		bCanProceed = NextIndex != -1;
 		return *this;
 	}
+
+	FMapIterator* Iterate()
+	{
+		if (NextIndex == -1)
+			return nullptr;
+
+		Index = NextIndex;
+		NextIndex = Ops->FindNextIndex(*Map, Index);
+		return this;
+	}
 };
 
 struct ANGELSCRIPTCODE_API FAngelscriptMapBinds

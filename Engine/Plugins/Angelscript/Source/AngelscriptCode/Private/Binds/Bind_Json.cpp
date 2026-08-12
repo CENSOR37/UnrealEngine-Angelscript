@@ -780,6 +780,15 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_JsonClasses(FAngelscriptBinds:
 				Iterator.bCanProceed = (bool)Iterator.Iterator;
 				return Iterator;
 			});
+		JsonObjectFieldIterator.Method("FJsonObjectFieldIterator& Iterate()", [](FJsonObjectFieldIterator& Iterator) -> void*
+			{
+				Iterator.bValidValue = (bool)Iterator.Iterator;
+				if (!Iterator.bValidValue)
+					return nullptr;
+				Iterator.CurrentValue = *Iterator.Iterator;
+				++Iterator.Iterator;
+				return &Iterator;
+			});
 
 		JsonObject.Method("FJsonObjectFieldIterator Iterator()", [](FJsonObjectContainer* Object) -> FJsonObjectFieldIterator
 			{

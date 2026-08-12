@@ -291,6 +291,7 @@ protected:
 	void CompileSwitchStatement(asCScriptNode *node, FStopCondition& stopCondition, asCByteCode *bc);
 	void CompileCase(asCScriptNode *node, FStopCondition& stopCondition, bool *hasFallthrough, asCByteCode *bc);
 	void CompileForStatement(asCScriptNode *node, asCByteCode *bc);
+	void CompileForRangeStatement(asCScriptNode *node, asCByteCode *bc);
 	void CompileWhileStatement(asCScriptNode *node, asCByteCode *bc);
 	void CompileDoWhileStatement(asCScriptNode *node, asCByteCode *bc);
 	void CompileBreakStatement(asCScriptNode *node, asCByteCode *bc);
@@ -442,6 +443,7 @@ protected:
 	bool IsVariableOnHeapOrReference(int offset);
 
 	void MarkVariableInitialized(int stackOffset);
+	void CheckVariableNameForShadowing(const asCString& name, asCScriptNode* node);
 
 	// This ordered array indicates the type of each variable
 	asCArray<asCDataType> variableAllocations;

@@ -1361,6 +1361,8 @@ bool asCByteCode::IsInstrJmpOrLabel(asCByteInstruction *curr)
 		curr->op == asBC_JNZ     ||
 		curr->op == asBC_JLowZ   ||
 		curr->op == asBC_JLowNZ  ||
+		curr->op == asBC_JNullR   ||
+		curr->op == asBC_JNonNullR  ||
 		curr->op == asBC_LABEL   )
 		return true;
 
@@ -1428,6 +1430,7 @@ bool asCByteCode::IsTempVarRead(asCByteInstruction *curr, int offset)
 			else if( curr->op == asBC_JZ    || curr->op == asBC_JNZ    ||
 				     curr->op == asBC_JS    || curr->op == asBC_JNS    ||
 					 curr->op == asBC_JP    || curr->op == asBC_JNP    ||
+					 curr->op == asBC_JNullR || curr->op == asBC_JNonNullR    ||
 					 curr->op == asBC_JLowZ || curr->op == asBC_JLowNZ )
 			{
 				// Find the destination. If it cannot be found it is because we're doing a localized
@@ -1517,6 +1520,8 @@ bool asCByteCode::IsTempRegUsed(asCByteInstruction *curr)
 			curr->op == asBC_JNZ      ||
 			curr->op == asBC_JLowZ    ||
 			curr->op == asBC_JLowNZ   ||
+			curr->op == asBC_JNullR    ||
+			curr->op == asBC_JNonNullR ||
 			curr->op == asBC_JS       ||
 			curr->op == asBC_JNS      ||
 			curr->op == asBC_JP       ||
@@ -1551,6 +1556,8 @@ bool asCByteCode::IsTempRegUsed(asCByteInstruction *curr)
 			curr->op == asBC_JNZ       ||
 			curr->op == asBC_JLowZ     ||
 			curr->op == asBC_JLowNZ    ||
+			curr->op == asBC_JNullR     ||
+			curr->op == asBC_JNonNullR    ||
 			curr->op == asBC_CMPi      ||
 			curr->op == asBC_CMPu      ||
 			curr->op == asBC_CMPf      ||
@@ -1992,6 +1999,7 @@ int asCByteCode::ResolveJumpAddresses()
 			instr->op == asBC_JZ    || instr->op == asBC_JNZ    ||
 			instr->op == asBC_JLowZ || instr->op == asBC_JLowNZ ||
 			instr->op == asBC_JS    || instr->op == asBC_JNS    ||
+			instr->op == asBC_JNullR    || instr->op == asBC_JNonNullR    ||
 			instr->op == asBC_JP    || instr->op == asBC_JNP    )
 		{
 			int label = *((int*) ARG_DW(instr->arg));
@@ -2157,6 +2165,7 @@ void asCByteCode::PostProcess()
 			else if( instr->op == asBC_JZ    || instr->op == asBC_JNZ ||
 					 instr->op == asBC_JLowZ || instr->op == asBC_JLowNZ ||
 					 instr->op == asBC_JS    || instr->op == asBC_JNS ||
+					 instr->op == asBC_JNullR    || instr->op == asBC_JNonNullR ||
 					 instr->op == asBC_JP    || instr->op == asBC_JNP )
 			{
 				// Find the label that is being jumped to
@@ -2433,6 +2442,8 @@ void asCByteCode::DebugOutput(const char *name, asCScriptFunction *func)
 			case asBC_JLowNZ:
 			case asBC_JNS:
 			case asBC_JNP:
+			case asBC_JNullR:
+			case asBC_JNonNullR:
 				fprintf(file, "   %-8s %+d              (d:%d)\n", asBCInfo[instr->op].name, *((int*) ARG_DW(instr->arg)), pos+*((int*) ARG_DW(instr->arg)));
 				break;
 

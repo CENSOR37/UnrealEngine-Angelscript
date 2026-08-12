@@ -4370,10 +4370,24 @@ void asCContext::ExecuteNext()
 		l_bc += 2;
 	break;
 
+	// Jump to a relative position if the value register contains a nullptr
+	case asBC_JNullR:
+		if( m_regs.valueRegister == 0 )
+			l_bc += asBC_INTARG(l_bc) + 2;
+		else
+			l_bc += 2;
+		break;
+
+	// Jump to a relative position if the value register does not contain a nullptr
+	case asBC_JNonNullR:
+		if( m_regs.valueRegister != 0 )
+			l_bc += asBC_INTARG(l_bc) + 2;
+		else
+			l_bc += 2;
+		break;
+
 	// Don't let the optimizer optimize for size,
 	// since it requires extra conditions and jumps
-	case 220: l_bc = (asDWORD*)220; break;
-	case 221: l_bc = (asDWORD*)221; break;
 	case 222: l_bc = (asDWORD*)222; break;
 	case 223: l_bc = (asDWORD*)223; break;
 	case 224: l_bc = (asDWORD*)224; break;

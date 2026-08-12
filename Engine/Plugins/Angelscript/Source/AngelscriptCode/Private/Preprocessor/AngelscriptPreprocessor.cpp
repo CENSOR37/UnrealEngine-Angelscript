@@ -26,6 +26,9 @@
 #include "EditorSubsystem.h"
 #endif
 
+static int32 GAngelscriptNewIterators = 1;
+static FAutoConsoleVariableRef CVar_AngelscriptNewIterators(TEXT("angelscript.UseNewIterators"), GAngelscriptNewIterators, TEXT(""));
+
 FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnProcessChunks;
 FOnAngelscriptPreprocessHook FAngelscriptPreprocessor::OnPostProcessCode;
 
@@ -3891,6 +3894,9 @@ bool FAngelscriptPreprocessor::ShallowCheckIsInComment(const FString& Content, i
 
 void FAngelscriptPreprocessor::PostProcessRangeBasedFor(FFile& File)
 {
+	if (GAngelscriptNewIterators != 0)
+		return;
+
 	static const FRegexPattern RangeBasedForPattern(TEXT("for(\\s*)\\(([^:;{]*):([^:;{\n][^;{\n]*)\\)(\\s*)(\\{|.*;)"));
 
 	FString NewCode;

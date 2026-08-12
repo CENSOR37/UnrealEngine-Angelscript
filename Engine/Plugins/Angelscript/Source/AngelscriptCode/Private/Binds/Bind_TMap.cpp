@@ -1251,6 +1251,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 	TMapIterator_.Method("void SetValue(const V& NewValue) const", METHOD(FMapIterator, SetValue));
 	
 	TMapIterator_.Method("TMapIterator<K,V>& Proceed()", METHOD(FMapIterator, Proceed));
+	TMapIterator_.Method("TMapIterator<K,V>& Iterate()", METHOD_TRIVIAL(FMapIterator, Iterate));
 
 	auto TMapConstIterator_ = FAngelscriptBinds::ValueClass<FMapIterator>("TMapConstIterator<class K, class V>", ItFlags);
 	TMapConstIterator_.Constructor("void f(const TMapConstIterator<K,V>& Other)", FUNC_TRIVIAL(FMapIterator::CopyConstruct));
@@ -1267,6 +1268,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TMap((int)FAngelscriptBinds::E
 	TMapConstIterator_.Method("const K& GetKey() const", METHOD(FMapIterator, GetKey));
 	TMapConstIterator_.Method("const V& GetValue() const", METHOD(FMapIterator, GetValue));
 	TMapConstIterator_.Method("TMapConstIterator<K,V>& Proceed()", METHOD(FMapIterator, Proceed));
+	TMapConstIterator_.Method("TMapConstIterator<K,V>& Iterate()", METHOD_TRIVIAL(FMapIterator, Iterate));
 
 	TMap_.Method("TMapIterator<K,V> Iterator()", FUNC_TRIVIAL(FMapIterator::Create));
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();

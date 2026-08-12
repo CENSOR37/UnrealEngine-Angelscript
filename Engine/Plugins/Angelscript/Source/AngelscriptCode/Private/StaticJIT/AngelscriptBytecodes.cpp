@@ -2870,6 +2870,58 @@ IMPL_BYTECODE_BEGIN(asBC_JNZ)
 };
 IMPL_BYTECODE_END(asBC_JNZ)
 
+IMPL_BYTECODE_BEGIN(asBC_JNullR)
+{
+	void PrePass(FStaticJITContext& Context) const override
+	{
+		Context.AddLabel(asBC_INTARG(Context.BC) + 2);
+	}
+
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		Context.MaterializeWholeStack();
+		check(Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::ValueRegister);
+
+		// Skip jump if we are already certain it is non-null
+		if (Context.bPrevValueRegisterIsNonNullPtr)
+		{
+			Context.bNewValueRegisterIsNonNullPtr = true;
+			return true;
+		}
+
+		if (!Context.Instructions[Context.CurrentInstructionIndex].bElideJump)
+		{
+			Context.Line("if(l_valueRegister == 0) {");
+			Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
+			Context.Line("}");
+		}
+
+		Context.bNewValueRegisterIsNonNullPtr = true;
+		return true;
+	}
+};
+IMPL_BYTECODE_END(asBC_JNullR)
+
+IMPL_BYTECODE_BEGIN(asBC_JNonNullR)
+{
+	void PrePass(FStaticJITContext& Context) const override
+	{
+		Context.AddLabel(asBC_INTARG(Context.BC) + 2);
+	}
+
+	bool Implement(FStaticJITContext& Context) const override
+	{
+		Context.MaterializeWholeStack();
+		check(Context.ValueRegisterState == FStaticJITContext::EValueRegisterState::ValueRegister);
+		Context.Line("if(l_valueRegister != 0) {");
+		Context.Jump(Context.GetLabelInstruction(asBC_INTARG(Context.BC) + 2));
+		Context.Line("}");
+
+		return true;
+	}
+};
+IMPL_BYTECODE_END(asBC_JNonNullR)
+
 IMPL_BYTECODE_BEGIN(asBC_JS)
 {
 	void PrePass(FStaticJITContext& Context) const override

@@ -18,6 +18,7 @@ struct ANGELSCRIPTCODE_API FArrayIterator
 
 	FArrayIterator& Assignment(const FArrayIterator& Other);
 	void* Proceed();
+	void* Iterate();
 
 	static void AddArrayToIteratorDebugging(void* Array);
 	static void VerifyArrayIteratorDebuggingModification(void* Array);
