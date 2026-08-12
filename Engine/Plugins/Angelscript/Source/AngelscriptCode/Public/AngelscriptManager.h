@@ -66,7 +66,12 @@ enum class ECompileResult : uint8
 
 struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 {
-	static FAngelscriptManager& Get();
+	static FAngelscriptManager& Get()
+	{
+		checkfSlow(GAngelscriptManager != nullptr, TEXT("Attempted to use angelscript manager before initialization. Make sure FAngelscriptCodeModule::InitializeAngelscript has been called."));
+		return *GAngelscriptManager;
+	}
+
 	static bool IsInitialized();
 	static FString GetScriptRootDirectory();
 	static UPackage* GetPackage();
@@ -83,6 +88,7 @@ struct ANGELSCRIPTCODE_API FAngelscriptManager : FTickableGameObject
 	static bool bUseScriptNameForBlueprintLibraryNamespaces;
 	static TArray<FString> BlueprintLibraryNamespacePrefixesToStrip;
 	static TArray<FString> BlueprintLibraryNamespaceSuffixesToStrip;
+	static FAngelscriptManager* GAngelscriptManager;
 
 	void Initialize();
 
@@ -418,6 +424,7 @@ public:
 	asCContext* CreateContext();
 	void UpdateLineCallbackState();
 
+	static FName StaticNameNone;
 	static TArray<FName> StaticNames;
 	static TMap<FName, int32> StaticNamesByIndex;
 
@@ -429,7 +436,7 @@ public:
 	FORCEINLINE static void AssignWorldContext(UObject* NewWorldContext)
 	{
 		*(UObject* volatile*)&CurrentWorldContext = NewWorldContext;
-		check(FAngelscriptManager::CanUseGameThreadData());
+		checkSlow(FAngelscriptManager::CanUseGameThreadData());
 
 #if WITH_EDITOR
 		extern ANGELSCRIPTCODE_API void SetAngelscriptWorldContextAvailable(bool bAvailable);

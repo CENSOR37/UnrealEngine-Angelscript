@@ -44,7 +44,7 @@ BEGIN_AS_NAMESPACE
 
 //=======================================================================
 
-static thread_local asCThreadLocalData* threadLocalData = 0;
+thread_local asCThreadLocalData* asCThreadManager::threadLocalData = nullptr;
 
 asCThreadLocalData *asCThreadManager::GetLocalData()
 {

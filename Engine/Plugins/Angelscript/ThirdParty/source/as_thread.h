@@ -72,7 +72,14 @@ protected:
 
 class asCThreadManager
 {
+	static thread_local asCThreadLocalData* threadLocalData;
+
 public:
+   static asCThreadLocalData* GetLocalDataUnchecked()
+   {
+	   return threadLocalData;
+   }
+
    static asCThreadLocalData* GetLocalData();
 };
 

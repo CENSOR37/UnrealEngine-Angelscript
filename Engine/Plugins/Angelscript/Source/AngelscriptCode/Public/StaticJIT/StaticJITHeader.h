@@ -349,8 +349,7 @@ constexpr SIZE_T AlignmentMax(SIZE_T A, SIZE_T B)
 
 #define SCRIPT_CALLSTACK_FRAME_SIZE 10
 
-extern FAngelscriptManager* GAngelscriptManager;
-#define SCRIPT_ENGINE (GAngelscriptManager->Engine)
+#define SCRIPT_ENGINE (FAngelscriptManager::GAngelscriptManager->Engine)
 #define SCRIPT_TLD (Execution.tld)
 
 #if AS_JIT_DEBUG_CALLSTACKS

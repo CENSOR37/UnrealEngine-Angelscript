@@ -70,11 +70,12 @@ static FName NAME_ReplicatedUsing("ReplicatedUsing");
 static FName NAME_BlueprintSetter("BlueprintSetter");
 static FName NAME_BlueprintGetter("BlueprintGetter");
 
+FName FAngelscriptManager::StaticNameNone;
 TArray<FName> FAngelscriptManager::StaticNames;
 TMap<FName, int32> FAngelscriptManager::StaticNamesByIndex;
 
 FAngelscriptManager::FAngelscriptDebugStack* GAngelscriptStack = nullptr;
-FAngelscriptManager* GAngelscriptManager = nullptr;
+FAngelscriptManager* FAngelscriptManager::GAngelscriptManager = nullptr;
 static bool GAngelscriptLineReentry = false;
 bool FAngelscriptManager::bSimulateCooked = false;
 bool FAngelscriptManager::bUseEditorScripts = false;
@@ -115,12 +116,6 @@ void AngelscriptResolveObjectPtr(void** PointerToObjectPtr)
 bool FAngelscriptManager::IsInitialized()
 {
 	return GAngelscriptManager != nullptr;
-}
-
-FAngelscriptManager& FAngelscriptManager::Get()
-{
-	checkf(GAngelscriptManager != nullptr, TEXT("Attempted to use angelscript manager before initialization. Make sure FAngelscriptCodeModule::InitializeAngelscript has been called."));
-	return *GAngelscriptManager;
 }
 
 FAngelscriptManager& FAngelscriptManager::GetOrCreate()
