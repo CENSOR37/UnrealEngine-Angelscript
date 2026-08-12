@@ -177,6 +177,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds
 	});
 
 	FAngelscriptBinds::BindGlobalVariable("const FName NAME_None", &SCRIPT_NAME_None);
+	SCRIPT_NATIVE_GLOBAL_VARIABLE("FAngelscriptManager::StaticNameNone");
 
 	FToStringHelper::Register(TEXT("FName"), [](void* Ptr, FString& Str)
 	{

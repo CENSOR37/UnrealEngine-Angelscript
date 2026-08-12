@@ -142,7 +142,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FRotator(FAngelscriptBinds::EO
 
 	{
 		FAngelscriptBinds::FNamespace ns("FRotator");
+
 		FAngelscriptBinds::BindGlobalVariable("const FRotator ZeroRotator", &FRotator::ZeroRotator);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FRotator::ZeroRotator");
+
 		FAngelscriptBinds::BindGlobalFunction("float64 NormalizeAxis(float64 Angle) no_discard", FUNC_TRIVIAL(FRotator::NormalizeAxis));
 		FAngelscriptBinds::BindGlobalFunction("float64 ClampAxis(float64 Angle) no_discard", FUNC_TRIVIAL(FRotator::ClampAxis));
 	}

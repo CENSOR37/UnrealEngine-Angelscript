@@ -2405,6 +2405,46 @@ IMPL_BYTECODE_BEGIN(asBC_PshGPtr)
 {
 	bool Implement(FStaticJITContext& Context) const override
 	{
+		void* GlobalPtr = (void*)asBC_PTRARG(Context.BC);
+		auto* Engine = (asCScriptEngine*)FAngelscriptManager::Get().Engine;
+
+		if (asCGlobalProperty** PropPtr = Engine->varAddressMap.Find(GlobalPtr))
+		{
+			FString* NativeForm = FScriptFunctionNativeForm::GetGlobalVariableNativeForm(*PropPtr);
+			if (NativeForm != nullptr)
+			{
+				if (!(*PropPtr)->type.IsReference())
+				{
+					if ((*PropPtr)->type.IsReferenceType())
+					{
+						auto& Expr = Context.PushStatic(2);
+						Expr.Expression = *NativeForm;
+						return true;
+					}
+					else
+					{
+						auto& Expr = Context.PushStatic(2);
+						Expr.Expression = FString::Printf(TEXT("&%s"), **NativeForm);
+						Expr.bGuaranteeNonNull = true;
+						return true;
+					}
+				}
+			}
+			else
+			{
+				if ((*PropPtr)->name.StartsWith("__StaticType_"))
+				{
+					auto& Expr = Context.PushStatic(2);
+					Expr.Expression = FString::Printf(TEXT("*(asPWORD*)%s"),
+						*Context.ReferenceGlobalVariable(
+							(void*)asBC_PTRARG(Context.BC))
+					);
+					Expr.bGuaranteeNonNull = true;
+					return true;
+				}
+			}
+		}
+
 		Context.PushVolatilePtr("*(asPWORD*){0}", Context.ReferenceGlobalVariable(
 			(void*)asBC_PTRARG(Context.BC)
 		));

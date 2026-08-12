@@ -299,17 +299,30 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector(FAngelscriptBinds::EOr
 
 	{
 		FAngelscriptBinds::FNamespace ns("FVector");
+
 		FAngelscriptBinds::BindGlobalVariable("const FVector ZeroVector", &FVector::ZeroVector);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FVector::ZeroVector");
+
 		FAngelscriptBinds::BindGlobalVariable("const FVector OneVector", &FVector::OneVector);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FVector::OneVector");
 		
 		FAngelscriptBinds::BindGlobalVariable("const FVector UpVector", &FVector::UpVector);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FVector::UpVector");
+
 		FAngelscriptBinds::BindGlobalVariable("const FVector DownVector", &FVector::DownVector);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FVector::DownVector");
 		
 		FAngelscriptBinds::BindGlobalVariable("const FVector ForwardVector", &FVector::ForwardVector);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FVector::ForwardVector");
+
 		FAngelscriptBinds::BindGlobalVariable("const FVector BackwardVector", &FVector::BackwardVector);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FVector::BackwardVector");
 		
 		FAngelscriptBinds::BindGlobalVariable("const FVector RightVector", &FVector::RightVector);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FVector::RightVector");
+
 		FAngelscriptBinds::BindGlobalVariable("const FVector LeftVector", &FVector::LeftVector);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FVector::LeftVector");
 	}
 
 	FToStringHelper::Register(TEXT("FVector"), [](void* Ptr, FString& Str)

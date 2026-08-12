@@ -49,6 +49,10 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 	static void BindNativeFunctionWithEventParms(const ANSICHAR* Name, bool bTrivial, const ANSICHAR* Header);
 	static void BindNativeFunctionHeader(const ANSICHAR* Name, bool bTrivial, const ANSICHAR* Header);
 	static void BindUFunction(class UFunction* Function, const FString& Name, bool bTrivial);
+	static void BindDelegateSignature();
+
+	static FString* GetGlobalVariableNativeForm(class asCGlobalProperty* GlobalVariable);
+	static void BindGlobalVariable(const ANSICHAR* Name);
 
 	static void BindTArrayIteratorCreate(FAngelscriptBinds& Binds);
 	static void BindTArrayIteratorProceed(FAngelscriptBinds& Binds);
@@ -91,6 +95,8 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(Binds, Name, Trivial) FScriptFunctionNativeForm::BindTemplateInstantiatedCall(Binds, Name, Trivial, true, true, false)
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(Binds, Name, Trivial) FScriptFunctionNativeForm::BindTemplateInstantiatedCall(Binds, Name, Trivial, false, true, true)
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY_NEEDSCOMPARE(Binds, Name, Trivial) FScriptFunctionNativeForm::BindTemplateInstantiatedCall(Binds, Name, Trivial, true, true, true)
+#define SCRIPT_NATIVE_GLOBAL_VARIABLE(Name) FScriptFunctionNativeForm::BindGlobalVariable(Name)
+#define SCRIPT_NATIVE_DELEGATE_SIGNATURE(Binds) FScriptFunctionNativeForm::BindDelegateSignature()
 
 #else // AS_CAN_GENERATE_JIT
 
@@ -114,6 +120,8 @@ struct ANGELSCRIPTCODE_API FScriptFunctionNativeForm
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(Binds, Name, Trivial) 
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY(Binds, Name, Trivial) 
 #define SCRIPT_NATIVE_TEMPLATED_CALL_NEEDS_HASHKEY_NEEDSCOMPARE(Binds, Name, Trivial)
+#define SCRIPT_NATIVE_GLOBAL_VARIABLE(Name) 
+#define SCRIPT_NATIVE_DELEGATE_SIGNATURE(Binds) 
 
 #define SCRIPT_NATIVE_DELEGATE_EXECUTE() 
 #define SCRIPT_NATIVE_MULTICAST_EXECUTE() 

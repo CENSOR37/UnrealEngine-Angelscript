@@ -21,6 +21,7 @@
 
 
 static TMap<asIScriptFunction*, FScriptFunctionNativeForm*> GScriptNativeForms;
+static TMap<asCGlobalProperty*, FString> GScriptNativeGlobalVariables;
 
 FScriptFunctionNativeForm* FScriptFunctionNativeForm::GetNativeForm(class asIScriptFunction* InScriptFunction)
 {
@@ -512,6 +513,20 @@ void FScriptFunctionNativeForm::BindUFunction(class UFunction* Function, const F
 	if (!FAngelscriptManager::bGeneratePrecompiledData)
 		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeUFunction(Function, Name, bTrivial));
+}
+
+FString* FScriptFunctionNativeForm::GetGlobalVariableNativeForm(asCGlobalProperty* GlobalVariable)
+{
+	return GScriptNativeGlobalVariables.Find(GlobalVariable);
+}
+
+void FScriptFunctionNativeForm::BindGlobalVariable(const ANSICHAR* Name)
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+
+	asCGlobalProperty* Property = FAngelscriptManager::Get().Engine->globalProperties[FAngelscriptBinds::GetPreviousGlobalVariableId()];
+	GScriptNativeGlobalVariables.Add(Property, ANSI_TO_TCHAR(Name));
 }
 
 struct FScriptNativeTArrayIteratorProceed : public FScriptFunctionNativeForm

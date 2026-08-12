@@ -58,6 +58,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FTransform(FAngelscriptBinds::
 	{
 		FAngelscriptBinds::FNamespace ns("FTransform");
 		FAngelscriptBinds::BindGlobalVariable("const FTransform Identity", &FTransform::Identity);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FTransform::Identity");
 	}
 
 	FToStringHelper::Register(TEXT("FTransform"), [](void* Ptr, FString& Str)

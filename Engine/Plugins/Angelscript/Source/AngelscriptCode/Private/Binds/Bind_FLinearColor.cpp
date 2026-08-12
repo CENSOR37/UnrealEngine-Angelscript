@@ -181,6 +181,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds
 	static const FLinearColor LucBlue = FLinearColor(0.f, 0.66f, 1.f);
 	static const FLinearColor DPink = FLinearColor(0.92f, 0.33f, 0.47f);
 	static const FLinearColor Teal = FLinearColor(0.f, 0.5019f, 0.5019f);
+	static const FLinearColor FrankGreen = FLinearColor(0.07f, 0.57f, 0.22f);
 
 	static const FLinearColor Purple(0.662f, 0.0274f, 0.89411f);
 
@@ -200,16 +201,25 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FLinearColor(FAngelscriptBinds
 		});
 
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor White", &FLinearColor::White);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FLinearColor::White");
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Gray", &FLinearColor::Gray);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FLinearColor::Gray");
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Black", &FLinearColor::Black);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FLinearColor::Black");
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Transparent", &FLinearColor::Transparent);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FLinearColor::Transparent");
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Red", &FLinearColor::Red);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FLinearColor::Red");
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Green", &FLinearColor::Green);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FLinearColor::Green");
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Blue", &FLinearColor::Blue);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FLinearColor::Blue");
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Yellow", &FLinearColor::Yellow);
+		SCRIPT_NATIVE_GLOBAL_VARIABLE("FLinearColor::Yellow");
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor LucBlue", &LucBlue);
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor DPink", &DPink);
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Teal", &Teal);
+		FAngelscriptBinds::BindGlobalVariable("FLinearColor FrankGreen", &FrankGreen);
 
 		FAngelscriptBinds::BindGlobalVariable("FLinearColor Purple", &Purple);
 	}
