@@ -1394,6 +1394,7 @@ asCGlobalProperty* FAngelscriptPrecompiledGlobalVariable::Create(FAngelscriptPre
 		Function->CalculateParameterOffsets();
 
 		Context.Engine->AddScriptFunction(Function);
+		Context.LoadedInitFunctions.Add(Function);
 
 		Property->SetInitFunc(Function);
 	}
@@ -2505,6 +2506,13 @@ void FAngelscriptPrecompiledData::ClearUnneededRuntimeData()
 		func->defaultArgs.Allocate(0, false);
 		func->parameterNames.Allocate(0, false);
 		func->hiddenArgumentDefault.Allocate(0, false);
+	}
+
+	// Global variables have been initialized at this point, so we can fully get rid of the init functions
+	for (asCScriptFunction* InitFunc : LoadedInitFunctions)
+	{
+		InitFunc->id = 0;
+		asDELETE(InitFunc, asCScriptFunction);
 	}
 
 	for (int32 i = 0, Count = Engine->scriptModules.GetLength(); i < Count; ++i)

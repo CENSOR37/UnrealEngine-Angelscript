@@ -457,8 +457,8 @@ struct FAngelscriptPrecompiledGlobalVariable
 	FStringInArchive Name;
 	FStringInArchive Namespace;
 	FAngelscriptPrecompiledDataType Type;
-	bool bIsPureConstant = false;
 	uint64 PureConstantValue;
+	bool bIsPureConstant = false;
 	bool bIsDefaultInit = false;
 	bool bHasInitFunction = false;
 	FAngelscriptPrecompiledFunction InitFunc;
@@ -699,6 +699,7 @@ struct FAngelscriptPrecompiledData
 	// Context state and reference maps
 	asCScriptEngine* Engine = nullptr;
 	TMapAsPtr<int64, void*> CachedPointerReferences;
+	TArray<asCScriptFunction*> LoadedInitFunctions;
 
 	int32 ScriptSectionIdx = -1;
 	const FStringInArchive* ScriptRelativeFilename = nullptr;
