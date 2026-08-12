@@ -402,6 +402,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FMath([]
 
 	FAngelscriptBinds::BindGlobalFunction("float64 Max3(float64 A, float64 B, float64 C) no_discard", FUNCPR_TRIVIAL(double, FMath::Max3<double>, (const double, const double, const double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 Max3(float32 A, float32 B, float32 C) no_discard", FUNCPR_TRIVIAL(float, FMath::Max3<float>, (const float, const float, const float)));
+	FAngelscriptBinds::BindGlobalFunction("float64 Min3(float64 A, float64 B, float64 C) no_discard", FUNCPR_TRIVIAL(double, FMath::Min3<double>, (const double, const double, const double)));
+	FAngelscriptBinds::BindGlobalFunction("float32 Min3(float32 A, float32 B, float32 C) no_discard", FUNCPR_TRIVIAL(float, FMath::Min3<float>, (const float, const float, const float)));
 
 	FAngelscriptBinds::BindGlobalFunction("float64 Max(float64 A, float64 B) no_discard", FUNCPR_TRIVIAL(double, FMath::Max<double>, (const double, const double)));
 	FAngelscriptBinds::BindGlobalFunction("float32 Max(float32 A, float32 B) no_discard", FUNCPR_TRIVIAL(float, FMath::Max<float>, (const float, const float)));
