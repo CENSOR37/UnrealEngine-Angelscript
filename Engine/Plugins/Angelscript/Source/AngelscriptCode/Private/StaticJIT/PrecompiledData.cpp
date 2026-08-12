@@ -539,6 +539,16 @@ asCScriptFunction* FAngelscriptPrecompiledFunction::Create(FAngelscriptPrecompil
 		bHasJITFunctions = true;
 	}
 
+	// If valid JIT data exists, generated functions don't load script data,
+	// this is needed because generated functions don't have their JIT functions
+	// registered themselves.
+	if (!bHasJITFunctions
+		&& Function->traits.GetTrait(asTRAIT_GENERATED_FUNCTION)
+		&& !JITDatabase.Functions.IsEmpty())
+	{
+		bHasJITFunctions = true;
+	}
+
 	if (!bHasJITFunctions)
 	{
 		Function->AllocateScriptFunctionData();

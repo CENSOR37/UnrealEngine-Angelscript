@@ -359,6 +359,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 	FString ParmsEntryFooter;
 	FString ParmsEntryAssignment;
 	FString CppEntryInArgs;
+	FString ArgTypePrefixes;
 	FString FunctionReturnType = TEXT("void");
 
 	bool bParmsEntryValid = true;
@@ -414,6 +415,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s)Object"), *LiteralType);
 
 		LiteralObjectType = LiteralType;
+		ArgTypePrefixes += TEXT("o_");
 		bHasThisPointer = true;
 	}
 
@@ -621,6 +623,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 			ParmsEntryOutArgs += FString::Printf(TEXT(",\n\t\t(%s)*(%s*)(((SIZE_T)Parms) + %s)"), *VMType, *Param.LiteralType, *ParmsEntryParamOffsetVar);
 		}
 
+		ArgTypePrefixes += Param.LiteralType.Mid(0, 1);
 		LocalVariables.Add(Offset, Param);
 	}
 
@@ -863,6 +866,7 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 		}
 
 		LiteralReturnType = LiteralType;
+		ArgTypePrefixes += TEXT("_") + LiteralReturnType.Mid(0, 1);
 	}
 
 	// Populate the names for named variables
@@ -1219,48 +1223,64 @@ void FStaticJITContext::GenerateNewFunction(asIScriptFunction* InScriptFunction)
 	// Generate the stub entries
 	FunctionFoot += TEXT("}\n");
 
-	FString VMEntryKey = VMEntryAssignment + TEXT("@@") + VMEntryOutArgs + TEXT("@@") + VMEntryFooter;
-	FString* ExistingVMEntryFunction = JIT->VMEntryFunctions.Find(VMEntryKey);
-	FString VMEntryFunctionName;
+	bool bShouldRegisterFunction = true;
 
-	if (ExistingVMEntryFunction != nullptr)
+	// Avoid registering generated functions, as they will not be called externally
+	if (ScriptFunction->traits.GetTrait(asTRAIT_GENERATED_FUNCTION))
 	{
-		VMEntryFunctionName = *ExistingVMEntryFunction;
-		File->GlobalExternalDeclarations.Add(
-			FString::Printf(TEXT("extern void %s(FScriptExecution&, asDWORD*, asQWORD*);"), *VMEntryFunctionName)
-		);
-	}
-	else
-	{
-		VMEntryFunctionName = FString::Printf(TEXT("%s_VMEntry"), *FunctionName);
-
-		FunctionFoot += FString::Printf(TEXT("void %s_VMEntry(FScriptExecution& Execution, asDWORD* l_fp, asQWORD* l_outValue)\n{\n"), *FunctionName);
-		FunctionFoot += FString::Printf(TEXT("\t%s((decltype(&%s))Execution.EntryJitFunction)(Execution%s);\n"), *VMEntryAssignment, *FunctionName, *VMEntryOutArgs);
-		FunctionFoot += VMEntryFooter;
-		FunctionFoot += TEXT("}\n");
-
-		JIT->VMEntryFunctions.Add(VMEntryKey, VMEntryFunctionName);
+		// Except for assignment operators, which can be called by containers, or generated UFUNCTION bodies
+		if ((ScriptFunction->objectType == nullptr || ScriptFunction->objectType->beh.copy != ScriptFunction->id)
+			&& !bParmsEntryValid)
+		{
+			bShouldRegisterFunction = false;
+		}
 	}
 
-	FString ParmsFunc;
-	if (bParmsEntryValid)
+	if (bShouldRegisterFunction)
 	{
-		FunctionFoot += FString::Printf(TEXT("static void %s_ParmsEntry(FScriptExecution& Execution, void* Object, void* Parms)\n{\n"), *FunctionName);
-		FunctionFoot += ParmsEntryHeader;
-		FunctionFoot += FString::Printf(TEXT("\t%s%s(Execution%s);\n"), *ParmsEntryAssignment, *FunctionName, *ParmsEntryOutArgs);
-		FunctionFoot += ParmsEntryFooter;
-		FunctionFoot += TEXT("}\n");
+		FString VMEntryKey = VMEntryAssignment + TEXT("@@") + VMEntryOutArgs + TEXT("@@") + VMEntryFooter;
+		FString* ExistingVMEntryFunction = JIT->VMEntryFunctions.Find(VMEntryKey);
+		FString VMEntryFunctionName;
 
-		ParmsFunc = FString::Printf(TEXT("&%s_ParmsEntry, "), *FunctionName);
+		if (ExistingVMEntryFunction != nullptr)
+		{
+			VMEntryFunctionName = *ExistingVMEntryFunction;
+			File->GlobalExternalDeclarations.Add(
+				FString::Printf(TEXT("extern void %s(FScriptExecution&, asDWORD*, asQWORD*);"), *VMEntryFunctionName)
+			);
+		}
+		else
+		{
+			VMEntryFunctionName = JIT->GetUniqueSymbolName(FString::Printf(TEXT("AS_VMEntry_%s"), *ArgTypePrefixes));
+
+			FunctionFoot += FString::Printf(TEXT("void %s(FScriptExecution& Execution, asDWORD* l_fp, asQWORD* l_outValue)\n{\n"), *VMEntryFunctionName);
+			FunctionFoot += FString::Printf(TEXT("\t%s((decltype(&%s))Execution.EntryJitFunction)(Execution%s);\n"), *VMEntryAssignment, *FunctionName, *VMEntryOutArgs);
+			FunctionFoot += VMEntryFooter;
+			FunctionFoot += TEXT("}\n");
+
+			JIT->VMEntryFunctions.Add(VMEntryKey, VMEntryFunctionName);
+		}
+
+		FString ParmsFunc;
+		if (bParmsEntryValid)
+		{
+			FunctionFoot += FString::Printf(TEXT("static void %s_ParmsEntry(FScriptExecution& Execution, void* Object, void* Parms)\n{\n"), *FunctionName);
+			FunctionFoot += ParmsEntryHeader;
+			FunctionFoot += FString::Printf(TEXT("\t%s%s(Execution%s);\n"), *ParmsEntryAssignment, *FunctionName, *ParmsEntryOutArgs);
+			FunctionFoot += ParmsEntryFooter;
+			FunctionFoot += TEXT("}\n");
+
+			ParmsFunc = FString::Printf(TEXT("&%s_ParmsEntry, "), *FunctionName);
+		}
+
+		// Make sure we're registering the function to the JIT
+		File->StaticInitializationCode += FString::Printf(
+			TEXT("FStaticJITFunction::Register( 0x%xu, &%s, %s (asJITFunction_Raw)(void*)&%s );\n"),
+			FunctionId,
+			*VMEntryFunctionName,
+			*ParmsFunc,
+			*FunctionName);
 	}
-
-	// Make sure we're registering the function to the JIT
-	File->StaticInitializationCode += FString::Printf(
-		TEXT("FStaticJITFunction::Register( 0x%xu, &%s, %s (asJITFunction_Raw)(void*)&%s );\n"),
-		FunctionId,
-		*VMEntryFunctionName,
-		*ParmsFunc,
-		*FunctionName);
 }
 
 void FStaticJITContext::NewInstruction()
