@@ -1,5 +1,6 @@
 #include "AngelscriptBinds/Bind_Delegates.h"
 #include "AngelscriptBinds.h"
+#include "StaticJIT/StaticJITBinds.h"
 #include "AngelscriptManager.h"
 #include "AngelscriptType.h"
 
@@ -1442,6 +1443,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_Delegates(FAngelscriptBinds::E
 	// A way to look up the delegate signature from an arbitrary script delegate type,
 	// this is used by auto-generated code to bind to generic script delegates.
 	FAngelscriptBinds::BindGlobalFunction("UDelegateFunction __DelegateSignature(?& Delegate)", FUNC_TRIVIAL(FAngelscriptDelegateOperations::GetDelegateSignature));
+	SCRIPT_NATIVE_DELEGATE_SIGNATURE();
 
 	auto MulticastDelegate_ = FAngelscriptBinds::ExistingClass("_FMulticastScriptDelegate");
 

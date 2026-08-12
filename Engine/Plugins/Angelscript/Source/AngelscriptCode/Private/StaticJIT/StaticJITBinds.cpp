@@ -950,6 +950,7 @@ struct FScriptNativeTArrayIndex : public FScriptFunctionNativeForm
 		}
 
 		JITContext.Line("SCRIPT_ASSUME(ElementRef != nullptr);");
+		JITContext.bNewValueRegisterIsNonNullPtr = true;
 
 		FNativeFunctionCall Call;
 		Call.ReturnValue = TEXT("ElementRef");
@@ -1168,6 +1169,38 @@ void FScriptFunctionNativeForm::BindNativeFunctionWithEventParms(const ANSICHAR*
 	if (!FAngelscriptManager::bGeneratePrecompiledData)
 		return;
 	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeFunctionWithEventParms(Name, bTrivial, Header));
+}
+
+struct FScriptNativeDelegateSignature : public FScriptFunctionNativeForm
+{
+	bool IsTrivialFunction(EScriptFunctionCallMethod Method) const override
+	{
+		return true;
+	}
+
+	bool CanCallCustom(const FNativeFunctionContext& Context) const override
+	{
+		return Context.LastPushedTypeInfo != nullptr;
+	}
+
+	FNativeFunctionCall GenerateCustomCall(FNativeFunctionContext& Context, FStaticJITContext& JITContext) const override
+	{
+		FNativeFunctionCall Call;
+		Call.CallCode = FString::Printf(
+			TEXT("UDelegateFunction* DelegateFunction = (UDelegateFunction*)%s->plainUserData"),
+			*JITContext.ReferenceObjectType(Context.LastPushedTypeInfo)
+		);
+		Call.ReturnValue = TEXT("DelegateFunction");
+
+		return Call;
+	}
+};
+
+void FScriptFunctionNativeForm::BindDelegateSignature()
+{
+	if (!FAngelscriptManager::bGeneratePrecompiledData)
+		return;
+	GScriptNativeForms.Add(FAngelscriptBinds::GetPreviousBind(), new FScriptNativeDelegateSignature());
 }
 
 #endif // AS_CAN_GENERATE_JIT
