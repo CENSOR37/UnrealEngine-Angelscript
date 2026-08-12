@@ -1304,14 +1304,14 @@ void FAngelscriptPreprocessor::ProcessFunctionMacro(FFile& File, FChunk& Chunk, 
 		{
 			if (FunctionDesc->bIsStatic)
 			{
-				MacroError(File, Macro, FString::Printf(TEXT("Static UFUNCTION()s cannot be NetFunction"), *FunctionDesc->FunctionName));
+				MacroError(File, Macro, "Static UFUNCTION()s cannot be NetFunction");
 				bHasError = true;
 				continue;
 			}
 
 			if (FunctionDesc->bBlueprintOverride)
 			{
-				MacroError(File, Macro, FString::Printf(TEXT("UFUNCTION() %s cannot be both NetFunction and BlueprintOverride"), *FunctionDesc->FunctionName));
+				MacroError(File, Macro, "UFUNCTION() %s cannot be both NetFunction and BlueprintOverride");
 				bHasError = true;
 				continue;
 			}
