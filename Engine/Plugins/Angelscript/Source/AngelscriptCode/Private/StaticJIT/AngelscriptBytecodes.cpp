@@ -461,6 +461,7 @@ struct FScriptSystemCall
 		}
 
 		// Call the native form
+		NativeContext.StackOffset = StackOffset;
 		FNativeFunctionCall Call = NativeForm->GenerateCall(NativeContext);
 		if (Call.Header.Len() != 0)
 			Context.AddHeader(Call.Header);
@@ -491,8 +492,9 @@ struct FScriptSystemCall
 						}
 						else
 						{
-							CallPrefix = FString::Printf(TEXT("%s& FunctionReturnValue = TAutoDereference<%s>("), *ReturnNative, *ReturnNative);
+							CallPrefix = FString::Printf(TEXT("%s* FunctionReturnValue = TAutoDereference<%s>("), *ReturnNative, *ReturnNative);
 							CallSuffix = TEXT(")");
+							bReturnIsNativeReference = false;
 						}
 					}
 					else
@@ -526,7 +528,8 @@ struct FScriptSystemCall
 		// Handle copying return value if needed
 		CopyReturnValue(Context, Call.bHandledReturnValue ? Call.ReturnValue : TEXT("FunctionReturnValue"), bReturnIsNativeReference);
 
-		Context.PopMultiple(StackOffset);
+		if (!Call.bHandledStackPop)
+			Context.PopMultiple(StackOffset);
 
 		NativeForm->PostNativeCall(NativeContext, Context);
 
@@ -623,6 +626,7 @@ struct FScriptSystemCall
 		}
 
 		// Call the native form
+		NativeContext.StackOffset = StackOffset;
 		FNativeFunctionCall Call = NativeForm->GenerateCustomCall(NativeContext, Context);
 		if (Call.Header.Len() != 0)
 			Context.AddHeader(Call.Header);
@@ -634,7 +638,8 @@ struct FScriptSystemCall
 		if (!Call.bHandledReturnValue && Call.ReturnValue.Len() != 0)
 			CopyReturnValue(Context, Call.ReturnValue, false);
 
-		Context.PopMultiple(StackOffset);
+		if (!Call.bHandledStackPop)
+			Context.PopMultiple(StackOffset);
 
 		// Check for thrown angelscript exceptions
 		if (bCheckedForObject)
@@ -2037,12 +2042,23 @@ void FAssignCall::CallAssign(FStaticJITContext& Context, const FString& AddressE
 		else
 		{
 			// This is the default script struct copy operator
-			Context.Line("{");
-			Context.Line("  auto* objType = (asCObjectType*){0};", Context.ReferenceTypeInfo(ObjectType));
-			Context.Line("  auto* d = (asCScriptObject*){0};", AddressExpression);
-			Context.Line("  auto* s = (asCScriptObject*){0};", SourceExpression);
-			Context.Line("  d->PerformCopy(s, objType);");
-			Context.Line("}");
+			if (ObjectType->flags & asOBJ_POD)
+			{
+				Context.Line("FMemory::Memcpy((void*){0}, (void*){1}, {2});",
+					AddressExpression,
+					SourceExpression,
+					Context.ReferenceTypeSize(ObjectType)
+				);
+			}
+			else
+			{
+				Context.Line("{");
+				Context.Line("  auto* objType = (asCObjectType*){0};", Context.ReferenceTypeInfo(ObjectType));
+				Context.Line("  auto* d = (asCScriptObject*){0};", AddressExpression);
+				Context.Line("  auto* s = (asCScriptObject*){0};", SourceExpression);
+				Context.Line("  d->PerformCopy(s, objType);");
+				Context.Line("}");
+			}
 			return;
 		}
 	}
@@ -3524,7 +3540,7 @@ IMPL_BYTECODE_BEGIN(asBC_CopyScript)
 		Context.PopMultiple(4);
 
 		Context.Line("  d->CopyStruct(s, objType);");
-		Context.PushPtr("d");
+		Context.PushNonNullPtr("d");
 
 		Context.Line("}");
 		return true;
@@ -3561,7 +3577,7 @@ IMPL_BYTECODE_BEGIN(asBC_COPY)
 
 		Context.Line("  FMemory::Memcpy(d, s, {0});", Context.ReferenceTypeSize(TypeInfo));
 
-		Context.PushPtr("d");
+		Context.PushNonNullPtr("d");
 		Context.Line("}");
 		return true;
 	}
@@ -3786,6 +3802,8 @@ IMPL_BYTECODE_BEGIN(asBC_PopRPtr)
 	{
 		Context.Line("l_valueRegister = (asQWORD){0};", Context.StackValue_At(0, 2));
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+		if (Context.IsStackValueNonNull(0))
+			Context.bNewValueRegisterIsNonNullPtr = true;
 		Context.Pop(2);
 		return true;
 	}
@@ -3802,7 +3820,12 @@ IMPL_BYTECODE_BEGIN(asBC_PshRPtr)
 	bool Implement(FStaticJITContext& Context) const override
 	{
 		Context.MaterializeValueRegister();
-		Context.PushPtr("l_valueRegister");
+
+		if (Context.IsValueRegisterNonNull())
+			Context.PushNonNullPtr("l_valueRegister");
+		else
+			Context.PushPtr("l_valueRegister");
+
 		return true;
 	}
 
@@ -4400,14 +4423,18 @@ IMPL_BYTECODE_BEGIN(asBC_ADDSi)
 		{
 			Context.Line("{");
 			Context.Line("  asPWORD a = (asPWORD){0};", Context.StackValue_At(0, 2));
-			Context.Line("  if (a == 0) [[unlikely]]");
-			Context.Line("  {");
-			Context.DebugLineNumber();
-			Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
-			Context.Line("  }");
+
+			if (!Context.IsStackValueNonNull(0))
+			{
+				Context.Line("  if (a == 0) [[unlikely]]");
+				Context.Line("  {");
+				Context.DebugLineNumber();
+				Context.ExceptionCleanupAndReturn(/*bAfterCurrentOp=*/false, /*bSetNullptrException=*/true);
+				Context.Line("  }");
+			}
 
 			Context.Pop(2);
-			Context.PushPtr("a + {0}", OffsetExpr(Context));
+			Context.PushNonNullPtr("a + {0}", OffsetExpr(Context));
 
 			Context.Line("}");
 		}
@@ -4508,6 +4535,8 @@ IMPL_BYTECODE_BEGIN(asBC_CpyVtoR8)
 		{
 			Context.Line("l_valueRegister = (asQWORD){0};", Context.VArg_Var(0));
 			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+			if (Context.VArg_ContainsNonNullPtr(0))
+				Context.bNewValueRegisterIsNonNullPtr = true;
 		}
 		else
 		{
@@ -4839,6 +4868,7 @@ IMPL_BYTECODE_BEGIN(asBC_LDG)
 		void* GlobalVar = (void*)asBC_PTRARG(Context.BC);
 		Context.Line("l_valueRegister = (asQWORD){0};", Context.ReferenceGlobalVariable(GlobalVar));
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+		Context.bNewValueRegisterIsNonNullPtr = true;
 		return true;
 	}
 };
@@ -4850,6 +4880,7 @@ IMPL_BYTECODE_BEGIN(asBC_LDV)
 	{
 		Context.Line("l_valueRegister = (asQWORD){0};", Context.VArg_Address(0));
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+		Context.bNewValueRegisterIsNonNullPtr = true;
 		return true;
 	}
 };
@@ -4882,10 +4913,10 @@ IMPL_BYTECODE_BEGIN(asBC_CmpPtr)
 		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
 		check(Context.VArg_Type(1) == FStaticJITContext::EVariableType::Pointer);
 
-		// NB: Optimized this to return 0 or 1, no need to ever return the -1
-		Context.Line("l_byteRegister = ((void*){0} == (void*){1}) ? 0 : 1;",
-			Context.VArg_Var(0), Context.VArg_Var(1));
-		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		Context.PushPointerComparison(
+			TEXT("(void*)") + Context.VArg_Var(0),
+			TEXT("(void*)") + Context.VArg_Var(1)
+		);
 		return true;
 	}
 };
@@ -4897,9 +4928,8 @@ IMPL_BYTECODE_BEGIN(asBC_CmpPtrNull)
 	{
 		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Pointer);
 
-		// NB: Optimized this to return 0 or 1, no need to ever return the -1
-		Context.Line("l_byteRegister = ({0} == nullptr) ? 0 : 1;", Context.VArg_Var(0));
-		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+		Context.PushPointerComparison(Context.VArg_Var(0), TEXT("nullptr"));
+
 		return true;
 	}
 };
@@ -6043,6 +6073,7 @@ IMPL_BYTECODE_BEGIN(asBC_LoadThisR)
 			Context.Line("l_valueRegister = ((asQWORD)l_This) + {0};",
 				OffsetExpr(Context));
 			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+			Context.bNewValueRegisterIsNonNullPtr = true;
 		}
 		else
 		{
@@ -6050,6 +6081,7 @@ IMPL_BYTECODE_BEGIN(asBC_LoadThisR)
 				Context.VVar(0),
 				OffsetExpr(Context));
 			Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+			Context.bNewValueRegisterIsNonNullPtr = true;
 		}
 		return true;
 	}
@@ -6193,6 +6225,7 @@ IMPL_BYTECODE_BEGIN(asBC_LoadRObjR)
 
 		Context.Line("l_valueRegister = (asQWORD)({0}) + {1};", Context.VArg_Var(0), OffsetExpr(Context));
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+		Context.bNewValueRegisterIsNonNullPtr = true;
 		return true;
 	}
 };
@@ -6388,6 +6421,7 @@ IMPL_BYTECODE_BEGIN(asBC_LoadVObjR)
 		check(Context.VArg_Type(0) == FStaticJITContext::EVariableType::Object);
 		Context.Line("l_valueRegister = (asQWORD)({0}) + {1};", Context.VArg_Address(0), OffsetExpr(Context));
 		Context.ValueRegisterState = FStaticJITContext::EValueRegisterState::ValueRegister;
+		Context.bNewValueRegisterIsNonNullPtr = true;
 		return true;
 	}
 };

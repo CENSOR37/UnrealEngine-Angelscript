@@ -150,6 +150,7 @@ struct FStaticJITContext
 		int32 StackOffsetBeforeInstr = 0;
 		bool bJumpPartOfSwitch = false;
 		bool bIsConditionalJump = false;
+		bool bElideJump = false;
 
 		EValueRegisterState ValueRegisterStateFromJump = EValueRegisterState::Indeterminate;
 		bool bHasMultipleValueRegisterStates = false;
@@ -234,6 +235,7 @@ struct FStaticJITContext
 	TArray<FStackExpression> FloatingStackExpressions;
 	int32 LocalStackOffset = 0;
 	int32 LocalStackSize = 0;
+	bool bTopOfStackNonNull = false;
 
 	int32 ParmStructSize = 0;
 	struct FPropertyInParm
@@ -257,6 +259,13 @@ struct FStaticJITContext
 
 	bool IsStackOffsetMaterialized(int32 Offset);
 	FStackExpression& GetStaticAtStackOffset(int32 Offset);
+
+	template<typename... Args>
+	void PushNonNullPtr(const ANSICHAR* Fmt, Args... InArgs)
+	{
+		Push(2, EVariableType::Pointer, *Format(Fmt, InArgs...));
+		bTopOfStackNonNull = true;
+	}
 
 	template<typename... Args>
 	void PushPtr(const ANSICHAR* Fmt, Args... InArgs)
@@ -303,6 +312,7 @@ struct FStaticJITContext
 	FString StackAddress_At(int32 Offset);
 	FString StackValue_At(int32 Offset, int32 DWordSize);
 	bool IsStackValueNonNull(int32 Offset);
+	bool IsValueRegisterNonNull();
 
 	// * Entry State Vars
 	struct FStateVar
@@ -366,6 +376,8 @@ struct FStaticJITContext
 
 	// * Value Register Management
 	EValueRegisterState ValueRegisterState = EValueRegisterState::ValueRegister;
+	bool bPrevValueRegisterIsNonNullPtr = false;
+	bool bNewValueRegisterIsNonNullPtr = false;
 
 	void MaterializeValueRegister(bool bAllowIndeterminate = false);
 	FString GetValueRegisterForUnsignedComparisonMaybeMaterialize();
@@ -373,6 +385,7 @@ struct FStaticJITContext
 
 	// * Comparisons
 	void PushNumericComparison(const FString& Left, const FString& Right);
+	void PushPointerComparison(const FString& Left, const FString& Right);
 	void PopNumericComparison();
 
 	FString PendingNumericLeft;

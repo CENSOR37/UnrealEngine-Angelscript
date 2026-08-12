@@ -126,6 +126,8 @@ struct FNativeFunctionContext
 	int32 LastPushedTypeId = 0;
 	// Script function that we are generating a call for
 	class asCScriptFunction* CallingFunction = nullptr;
+	// How much will be popped off the stack after completing the call
+	int StackOffset = 0;
 
 	int32 AppendArgumentsTo(FString& CallCode, int32 ArgumentStart = 0);
 };

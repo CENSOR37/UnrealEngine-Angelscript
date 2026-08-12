@@ -1288,6 +1288,8 @@ void FStaticJITContext::NewInstruction()
 		}
 
 		LocalStackOffset = Instr.StackOffsetBeforeInstr;
+		bTopOfStackNonNull = false;
+		bNewValueRegisterIsNonNullPtr = false;
 		Line("{0}:", Instr.Label);
 	}
 	else if (!Instr.bJumpPartOfSwitch)
@@ -1318,6 +1320,9 @@ void FStaticJITContext::NewInstruction()
 	{
 		MaterializeStackVolatiles();
 	}
+
+	bPrevValueRegisterIsNonNullPtr = bNewValueRegisterIsNonNullPtr;
+	bNewValueRegisterIsNonNullPtr = false;
 }
 
 bool FStaticJITContext::IsPartOfSwitch()
@@ -2412,6 +2417,7 @@ bool FStaticJITContext::VContainsNonNullPtr(short VariableOffset)
 void FStaticJITContext::Push(int32 DWords, EVariableType Type, const FString& Expression, bool bAssumeNonNull)
 {
 	LocalStackOffset -= DWords;
+	bTopOfStackNonNull = false;
 	check(LocalStackOffset >= 0);
 
 	const ANSICHAR* StackType = (DWords == 1 ? "asDWORD" : "asQWORD");
@@ -2421,6 +2427,7 @@ void FStaticJITContext::Push(int32 DWords, EVariableType Type, const FString& Ex
 void FStaticJITContext::PushVolatile(int32 DWords, EVariableType Type, const FString& Expression, bool bAssumeNonNull)
 {
 	LocalStackOffset -= DWords;
+	bTopOfStackNonNull = false;
 	check(LocalStackOffset >= 0);
 
 	FStackExpression& Expr = FloatingStackExpressions.Emplace_GetRef();
@@ -2434,6 +2441,7 @@ void FStaticJITContext::PushVolatile(int32 DWords, EVariableType Type, const FSt
 FStaticJITContext::FStackExpression& FStaticJITContext::PushStatic(int32 DWords)
 {
 	LocalStackOffset -= DWords;
+	bTopOfStackNonNull = false;
 	check(LocalStackOffset >= 0);
 
 	FStackExpression& Expr = FloatingStackExpressions.Emplace_GetRef();
@@ -2446,6 +2454,7 @@ FStaticJITContext::FStackExpression& FStaticJITContext::PushStatic(int32 DWords)
 void FStaticJITContext::PushVArgValue(int32 DWords, int32 ArgumentIndex)
 {
 	LocalStackOffset -= DWords;
+	bTopOfStackNonNull = false;
 	check(LocalStackOffset >= 0);
 
 	FStackExpression& Expr = FloatingStackExpressions.Emplace_GetRef();
@@ -2461,6 +2470,7 @@ void FStaticJITContext::PushVArgValue(int32 DWords, int32 ArgumentIndex)
 void FStaticJITContext::PushVValue(int32 DWords, int32 StackOffset)
 {
 	LocalStackOffset -= DWords;
+	bTopOfStackNonNull = false;
 	check(LocalStackOffset >= 0);
 
 	FStackExpression& Expr = FloatingStackExpressions.Emplace_GetRef();
@@ -2486,12 +2496,14 @@ void FStaticJITContext::Pop(int32 DWords)
 	}
 
 	LocalStackOffset += DWords;
+	bTopOfStackNonNull = false;
 	check(LocalStackOffset <= LocalStackSize);
 }
 
 void FStaticJITContext::PopMultiple(int32 TotalDWords)
 {
 	LocalStackOffset += TotalDWords;
+	bTopOfStackNonNull = false;
 	check(LocalStackOffset <= LocalStackSize);
 
 	for (int32 i = FloatingStackExpressions.Num() - 1; i >= 0; --i)
@@ -2524,6 +2536,9 @@ void FStaticJITContext::MaterializeStackAtOffset(int32 Offset)
 			{
 				check(Expr.DWords == 2);
 				Line("SCRIPT_ASSUME_NOT_NULL(*(asPWORD*)&l_stack[{0}])", Expr.OffsetOnStack * 4);
+
+				if (Offset == 0)
+					bTopOfStackNonNull = true;
 			}
 
 			FloatingStackExpressions.RemoveAt(i);
@@ -2621,6 +2636,9 @@ void FStaticJITContext::MaterializeWholeStack()
 		{
 			check(Expr.DWords == 2);
 			Line("SCRIPT_ASSUME_NOT_NULL(*(asPWORD*)&l_stack[{0}])", Expr.OffsetOnStack * 4);
+
+			if (Expr.OffsetOnStack == LocalStackOffset)
+				bTopOfStackNonNull = true;
 		}
 	}
 
@@ -2756,6 +2774,41 @@ void FStaticJITContext::PushNumericComparison(const FString& Left, const FString
 	}
 }
 
+void FStaticJITContext::PushPointerComparison(const FString& Left, const FString& Right)
+{
+	check(PendingNumericLeft.IsEmpty());
+	check(PendingNumericRight.IsEmpty());
+
+	bool bSetAsPending = false;
+	if (Instructions.IsValidIndex(CurrentInstructionIndex+1))
+	{
+		auto& NextInstr = Instructions[CurrentInstructionIndex+1];
+		asEBCInstr NextInstrBC = GetInstr(NextInstr.BC);
+		if (NextInstr.ReceivedJumps.IsEmpty()
+			&& (
+				NextInstrBC == asBC_TZ
+				|| NextInstrBC == asBC_TNZ
+				|| NextInstrBC == asBC_JZ
+				|| NextInstrBC == asBC_JNZ
+			))
+		{
+			bSetAsPending = true;
+		}
+	}
+
+	if (bSetAsPending)
+	{
+		PendingNumericLeft = Left;
+		PendingNumericRight = Right;
+	}
+	else
+	{
+		Line("  if ({0} == {1})     l_byteRegister = 0;", Left, Right);
+		Line("  else    l_byteRegister = 1;");
+		ValueRegisterState = FStaticJITContext::EValueRegisterState::ByteRegister;
+	}
+}
+
 void FStaticJITContext::PopNumericComparison()
 {
 	check(!PendingNumericLeft.IsEmpty());
@@ -2793,6 +2846,11 @@ FString FStaticJITContext::StackValue_At(int32 DWordOffset, int32 DWordSize)
 		return FString::Printf(TEXT("((asQWORD&)l_stack[%d])"), FindOffset * 4);
 }
 
+bool FStaticJITContext::IsValueRegisterNonNull()
+{
+	return bPrevValueRegisterIsNonNullPtr;
+}
+
 bool FStaticJITContext::IsStackValueNonNull(int32 DWordOffset)
 {
 	int32 FindOffset = LocalStackOffset + DWordOffset;
@@ -2807,6 +2865,9 @@ bool FStaticJITContext::IsStackValueNonNull(int32 DWordOffset)
 			return Expr.bGuaranteeNonNull;
 		}
 	}
+
+	if (DWordOffset == 0 && bTopOfStackNonNull)
+		return true;
 
 	return false;
 }

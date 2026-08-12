@@ -13,6 +13,7 @@ struct FNativeFunctionCall
 	FString ReturnValue;
 	FString Header;
 	bool bHandledReturnValue = false;
+	bool bHandledStackPop = false;
 };
 
 enum class EScriptFunctionCallMethod : uint8
