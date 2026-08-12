@@ -652,6 +652,18 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 					FunctionDesc->Meta.Add(NAME_Arg_WorldContext, ArgDesc.ArgumentName);
 			}
 
+			// When used in BP, certain names are reserved and illegal to use for parameters
+			if (FunctionDesc->bBlueprintCallable || FunctionDesc->bBlueprintEvent)
+			{
+				if (ArgDesc.ArgumentName == TEXT("self"))
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+						TEXT("Parameter name '%s' is reserved and invalid for parameters on BlueprintCallable functions."), 
+						*ArgDesc.ArgumentName));
+					ClassData.ReloadReq = EReloadRequirement::Error;
+				}
+			}
+
 			FunctionDesc->Arguments.Add(ArgDesc);
 		}
 
