@@ -3892,7 +3892,7 @@ void LogAngelscriptException(const ANSICHAR* ExceptionString)
 		Message += FAngelscriptManager::FormatAngelscriptCallstack();
 		Message += TEXT("\n\nFurther exceptions on this line will not show popups.");
 		
-		FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Message), &Title);
+		FMessageDialog::Open(EAppMsgType::Ok, FText::FromString(Message), Title);
 	}
 #else
 	// In cooked, the first angelscript exception is a devEnsure,
