@@ -3,6 +3,7 @@
 
 #include "CoreMinimal.h"
 #include "Curves/CurveFloat.h"
+#include "AngelscriptManager.h"
 #include "RuntimeFloatCurveMixinLibrary.generated.h"
 
 USTRUCT(BlueprintType)
@@ -62,7 +63,22 @@ public:
 	{
 		return Target.GetRichCurveConst()->GetNumKeys();
 	}
-
+	
+	UFUNCTION(ScriptCallable, Category = "Math|Curves", Meta = (ScriptName = "GetKeys"))
+	static const TArray<FRichCurveKey>& GetKeysConst(const FRuntimeFloatCurve& Target)
+	{
+		return Target.GetRichCurveConst()->Keys;
+	}
+	
+	UFUNCTION(ScriptCallable, Category = "Math|Curves")
+	static FRichCurveKey GetKeyAtIndex(const FRuntimeFloatCurve& Target, int Index)
+	{
+		if (!Target.GetRichCurveConst()->Keys.IsValidIndex(Index))
+			return FRichCurveKey();
+		
+		return Target.GetRichCurveConst()->Keys[Index];
+	}
+	
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
     static bool Equals(const FRuntimeFloatCurve& Target, const FRuntimeFloatCurve& Other)
 	{
@@ -77,55 +93,103 @@ public:
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static void AddDefaultKey(FRuntimeFloatCurve& Target, float InTime, float InValue)
 	{
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return;
+		}
+
 		Target.EditorCurveData.AddKey(InTime, InValue);
 	}
 
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static void AutoSetTangents(FRuntimeFloatCurve& Target)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return;
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		Curve->AutoSetTangents();
 	}
 	
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static void SetDefaultValue(FRuntimeFloatCurve& Target, float DefaultValue)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return;
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		Curve->SetDefaultValue(DefaultValue);
 	}
 	
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static void SetPreInfinityExtrap(FRuntimeFloatCurve& Target, ERichCurveExtrapolation Extrapolation)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return;
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		Curve->PreInfinityExtrap = Extrapolation;
 	}
 
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static void SetKeyInterpMode(FRuntimeFloatCurve& Target, FCurveKeyHandle KeyHandle, ERichCurveInterpMode NewInterpMode, bool bAutoSetTangents)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return;
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		Curve->SetKeyInterpMode(KeyHandle.KeyHandle, NewInterpMode, bAutoSetTangents);
 	}
 
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static void SetKeyTangentMode(FRuntimeFloatCurve& Target, FCurveKeyHandle KeyHandle, ERichCurveTangentMode NewTangentMode, bool bAutoSetTangents = true)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return;
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		Curve->SetKeyTangentMode(KeyHandle.KeyHandle, NewTangentMode, bAutoSetTangents);
 	}
 
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static void SetKeyTangentWeightMode(FRuntimeFloatCurve& Target, FCurveKeyHandle KeyHandle, ERichCurveTangentWeightMode NewTangentWeightMode, bool bAutoSetTangents = true)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return;
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		Curve->SetKeyTangentWeightMode(KeyHandle.KeyHandle, NewTangentWeightMode, bAutoSetTangents);
 	}
 
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static void SetKeyUserTangents(FRuntimeFloatCurve& Target, FCurveKeyHandle KeyHandle, float ArriveTangent, float LeaveTangent)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return;
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		if (!Curve->IsKeyHandleValid(KeyHandle.KeyHandle))
 			return;
 		
@@ -137,7 +201,13 @@ public:
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static void SetKeyUserTangentWeights(FRuntimeFloatCurve& Target, FCurveKeyHandle KeyHandle, float ArriveTangentWeight, float LeaveTangentWeight)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return;
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		if (!Curve->IsKeyHandleValid(KeyHandle.KeyHandle))
 			return;
 		
@@ -149,7 +219,13 @@ public:
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static FCurveKeyHandle AddConstantKey(FRuntimeFloatCurve& Target, float InTime, float InValue)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return FCurveKeyHandle{};
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
 		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Constant, false);
 		return FCurveKeyHandle{Handle};
@@ -158,7 +234,13 @@ public:
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static FCurveKeyHandle AddLinearKey(FRuntimeFloatCurve& Target, float InTime, float InValue)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return FCurveKeyHandle{};
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
 		return FCurveKeyHandle{Handle};
 	}
@@ -166,7 +248,13 @@ public:
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static FCurveKeyHandle AddAutoKey(FRuntimeFloatCurve& Target, float InTime, float InValue)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return FCurveKeyHandle{};
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
 		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
 		Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_Auto, false);
@@ -176,7 +264,13 @@ public:
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static FCurveKeyHandle AddSmartAutoKey(FRuntimeFloatCurve& Target, float InTime, float InValue)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return FCurveKeyHandle{};
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
 		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
 		Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_SmartAuto, false);
@@ -186,7 +280,13 @@ public:
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static FCurveKeyHandle AddKeyTangent(FRuntimeFloatCurve& Target, float InTime, float InValue, float Tangent)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return FCurveKeyHandle{};
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
 		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
 		Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_User, false);
@@ -201,7 +301,13 @@ public:
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static FCurveKeyHandle AddKeyBrokenTangent(FRuntimeFloatCurve& Target, float InTime, float InValue, float ArriveTangent, float LeaveTangent)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return FCurveKeyHandle{};
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
 		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
 		Curve->SetKeyTangentMode(Handle, ERichCurveTangentMode::RCTM_Break, false);
@@ -216,7 +322,13 @@ public:
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static FCurveKeyHandle AddKeyWeightedArriveTangent(FRuntimeFloatCurve& Target, float InTime, float InValue, bool bBrokenTangent, float ArriveTangent, float LeaveTangent, float ArriveTangentWeight, float LeaveTangentWeight)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return FCurveKeyHandle{};
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
 		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
 		if (bBrokenTangent)
@@ -237,7 +349,13 @@ public:
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static FCurveKeyHandle AddKeyWeightedLeaveTangent(FRuntimeFloatCurve& Target, float InTime, float InValue, bool bBrokenTangent, float ArriveTangent, float LeaveTangent, float ArriveTangentWeight, float LeaveTangentWeight)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return FCurveKeyHandle{};
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
 		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
 		if (bBrokenTangent)
@@ -258,7 +376,13 @@ public:
 	UFUNCTION(ScriptCallable, Category = "Math|Curves")
 	static FCurveKeyHandle AddKeyWeightedBothTangent(FRuntimeFloatCurve& Target, float InTime, float InValue, bool bBrokenTangent, float ArriveTangent, float LeaveTangent, float ArriveTangentWeight, float LeaveTangentWeight)
 	{
-		FRichCurve* Curve = Target.GetRichCurve();
+		if (Target.ExternalCurve != nullptr)
+		{
+			FAngelscriptManager::Throw("Cannot modify FRuntimeFloatCurve when it has an external curve set");
+			return FCurveKeyHandle{};
+		}
+
+		FRichCurve* Curve = &Target.EditorCurveData;
 		FKeyHandle Handle = Curve->AddKey(InTime, InValue);
 		Curve->SetKeyInterpMode(Handle, ERichCurveInterpMode::RCIM_Cubic, false);
 		if (bBrokenTangent)
