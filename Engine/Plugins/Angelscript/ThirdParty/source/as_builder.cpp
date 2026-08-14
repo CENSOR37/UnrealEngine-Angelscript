@@ -961,7 +961,8 @@ void asCBuilder::CreateDefaultDestructors()
 
 			if (bNeedDestruct)
 			{
-				builder->AddDefaultDestructor(objType, objType->compilingDeclaration->script);
+				if (objType->beh.destruct == 0)
+					builder->AddDefaultDestructor(objType, objType->compilingDeclaration->script);
 			}
 			else if (bIsPOD)
 			{
