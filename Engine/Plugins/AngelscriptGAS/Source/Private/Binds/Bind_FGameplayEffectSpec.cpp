@@ -24,4 +24,5 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FGameplayEffectSpec(FAngelscri
 	FGameplayEffectSpec_.Property("const UGameplayEffect unresolved_object Def", &FGameplayEffectSpec::Def);
 	FGameplayEffectSpec_.Property("TMap<FName, float32> SetByCallerNameMagnitudes", &FGameplayEffectSpec::SetByCallerNameMagnitudes);
 	FGameplayEffectSpec_.Property("TMap<FGameplayTag, float32> SetByCallerTagMagnitudes", &FGameplayEffectSpec::SetByCallerTagMagnitudes);
+	FGameplayEffectSpec_.Property("FGameplayTagContainer DynamicGrantedTags", &FGameplayEffectSpec::DynamicGrantedTags);
 });

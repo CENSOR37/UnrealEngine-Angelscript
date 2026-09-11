@@ -185,12 +185,6 @@ public:
 	}
 
 	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
-	static FGameplayTagContainer GetDynamicGrantedTags(const FGameplayEffectSpec& Spec) 
-	{
-		return Spec.DynamicGrantedTags; 
-	}
-
-	UFUNCTION(BlueprintPure, Category = "Gameplay Effect Spec Properties")
 	static const FGameplayTagContainer GetDynamicAssetTags(const FGameplayEffectSpec& Spec)
 	{
 		return Spec.GetDynamicAssetTags(); 
