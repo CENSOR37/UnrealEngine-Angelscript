@@ -120,6 +120,13 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FVector2f(FAngelscriptBinds::E
 	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector2f_, "FVector2f");
 
+	FVector2f_.Constructor("void f(float32 F)", [](FVector2f* Address, float F)
+	{
+		new(Address) FVector2f(F);
+	});
+	FAngelscriptBinds::SetPreviousBindNoDiscard(true);
+	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FVector2f_, "FVector2f");
+
 	FVector2f_.Constructor("void f()", [](FVector2f* Address)
 	{
 		new(Address) FVector2f(0.f, 0.f);
