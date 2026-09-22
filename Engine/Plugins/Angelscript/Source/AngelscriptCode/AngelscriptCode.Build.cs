@@ -57,11 +57,9 @@ namespace UnrealBuildTool.Rules
 				});
 			}
 
-            var PluginPath = "../Plugins/Angelscript";
-
 			/* Link to Angelscript */
-			PublicIncludePaths.Add(PluginPath + "/ThirdParty/include");
-			PublicIncludePaths.Add(PluginPath + "/ThirdParty/source");
+			PublicIncludePaths.Add(PluginDirectory + "/ThirdParty/include");
+			PublicIncludePaths.Add(PluginDirectory + "/ThirdParty/source");
 		}
 	}
 }
