@@ -871,6 +871,43 @@ TSharedPtr<FAngelscriptClassDesc> FAngelscriptPreprocessor::GetOrCreateStaticsCl
 
 static FName PP_NAME_EditorOnly("EditorOnly");
 
+// Function partially copied from FAngelscriptFunctionSignature::GetScriptNamespaceForClass, to be kept synchronized in case of changes
+static FString GetScriptNameFromClassName(const FString& OriginalClassName)
+{
+	FString ClassName = OriginalClassName;
+
+	bool bFoundPrefix = false;
+	for (const auto& Prefix : FAngelscriptManager::BlueprintLibraryNamespacePrefixesToStrip)
+	{
+		if (ClassName.RemoveFromStart(Prefix))
+		{
+			bFoundPrefix = true;
+			break;
+		}
+	}
+
+	bool bFoundSuffix = false;
+	for (const auto& Suffix : FAngelscriptManager::BlueprintLibraryNamespaceSuffixesToStrip)
+	{
+		if (ClassName.RemoveFromEnd(Suffix))
+		{
+			bFoundSuffix = true;
+			break;
+		}
+	}
+
+	if (!bFoundPrefix && bFoundSuffix)
+	{
+#if WITH_ANGELSCRIPT_HAZE
+		ClassName.RemoveFromStart("UHaze");
+#endif
+
+		ClassName.RemoveFromStart("U");
+	}
+
+	return ClassName;
+}
+
 void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File)
 {
 	for (FChunk& Chunk : File.ChunkedCode)
@@ -988,10 +1025,11 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 
 				GeneratedStatics += FString::Printf(
 					TEXT("\n %s Get() __generated no_discard {")
-					TEXT("return Cast<%s>(Subsystem::GetEngineSubsystem(%s.Get()));")
+					TEXT("return Cast<%s>(%s::GetEngineSubsystem(%s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
 					*ClassDesc->ClassName,
+					*GetScriptNameFromClassName(TEXT("USubsystemLibrary")),
 					*ClassDesc->StaticClassGlobalVariableName
 				);
 			}
@@ -1002,10 +1040,11 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 
 				GeneratedStatics += FString::Printf(
 					TEXT("\n %s Get() __generated no_discard {")
-					TEXT("return Cast<%s>(EditorSubsystem::GetEditorSubsystem(%s.Get()));")
+					TEXT("return Cast<%s>(%s::GetEditorSubsystem(%s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
 					*ClassDesc->ClassName,
+					*GetScriptNameFromClassName(TEXT("UEditorSubsystemLibrary")),
 					*ClassDesc->StaticClassGlobalVariableName
 				);
 			}
@@ -1016,10 +1055,11 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 
 				GeneratedStatics += FString::Printf(
 					TEXT("\n %s Get() __generated no_discard {")
-					TEXT("return Cast<%s>(Subsystem::GetGameInstanceSubsystem(%s.Get()));")
+					TEXT("return Cast<%s>(%s::GetGameInstanceSubsystem(%s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
 					*ClassDesc->ClassName,
+					*GetScriptNameFromClassName(TEXT("USubsystemLibrary")),
 					*ClassDesc->StaticClassGlobalVariableName
 				);
 			}
@@ -1029,10 +1069,11 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 
 				GeneratedStatics += FString::Printf(
 					TEXT("\n %s Get() __generated no_discard {")
-					TEXT("return Cast<%s>(Subsystem::GetWorldSubsystem(%s.Get()));")
+					TEXT("return Cast<%s>(%s::GetWorldSubsystem(%s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
 					*ClassDesc->ClassName,
+					*GetScriptNameFromClassName(TEXT("USubsystemLibrary")),
 					*ClassDesc->StaticClassGlobalVariableName
 				);
 			}
@@ -1042,19 +1083,21 @@ void FAngelscriptPreprocessor::AnalyzeClasses(FFile& File, FChunk& Chunk)
 
 				GeneratedStatics += FString::Printf(
 					TEXT("\n %s Get(ULocalPlayer LocalPlayer) __generated no_discard {")
-					TEXT("return Cast<%s>(Subsystem::GetLocalPlayerSubsystemFromLocalPlayer(LocalPlayer, %s.Get()));")
+					TEXT("return Cast<%s>(%s::GetLocalPlayerSubsystemFromLocalPlayer(LocalPlayer, %s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
 					*ClassDesc->ClassName,
+					*GetScriptNameFromClassName(TEXT("USubsystemLibrary")),
 					*ClassDesc->StaticClassGlobalVariableName
 				);
 
 				GeneratedStatics += FString::Printf(
 					TEXT("\n %s Get(APlayerController PlayerController) __generated no_discard {")
-					TEXT("return Cast<%s>(Subsystem::GetLocalPlayerSubsystemFromPlayerController(PlayerController, %s.Get()));")
+					TEXT("return Cast<%s>(%s::GetLocalPlayerSubsystemFromPlayerController(PlayerController, %s.Get()));")
 					TEXT("}"),
 					*ClassDesc->ClassName,
 					*ClassDesc->ClassName,
+					*GetScriptNameFromClassName(TEXT("USubsystemLibrary")),
 					*ClassDesc->StaticClassGlobalVariableName
 				);
 			}
