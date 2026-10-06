@@ -2706,6 +2706,20 @@ void FAngelscriptPreprocessor::ProcessPropertyMacro(FFile& File, FChunk& Chunk, 
 			bHasError = true;
 		}
 	}
+
+	if (bIsOverrideComponent || bIsBindComponent || bIsDefaultComponent)
+	{
+		if (ClassDesc->CodeSuperClass != nullptr && !ClassDesc->CodeSuperClass->IsChildOf(AActor::StaticClass()))
+		{
+			if (bIsDefaultComponent)
+				MacroError(File, Macro, TEXT("Only Actor classes can have DefaultComponents"));
+			else if (bIsBindComponent)
+				MacroError(File, Macro, TEXT("Only Actor classes can use BindComponent"));
+			else
+				MacroError(File, Macro, TEXT("Only Actor classes can use OverrideComponent"));
+			bHasError = true;
+		}
+	}
 }
 
 void FAngelscriptPreprocessor::DetectEnum(FFile& File, FChunk& Chunk)
