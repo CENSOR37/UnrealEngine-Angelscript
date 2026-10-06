@@ -2922,10 +2922,13 @@ bool FAngelscriptStaticJIT::IsTypePotentiallyDifferent(asITypeInfo* TypeInfo)
 	// Assumption that any template containers are never different
 	if ((Flags & asOBJ_TEMPLATE) != 0)
 	{
-		if ((ObjectType->templateBaseType->flags & asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE) == 0)
-			return false;
-		else
-			return true;
+		if ((ObjectType->templateBaseType->flags & asOBJ_TEMPLATE_SUBTYPE_DETERMINES_SIZE) != 0)
+		{
+			if (ObjectType->templateSubTypes[0].GetTypeInfo() != nullptr)
+				return IsTypePotentiallyDifferent(ObjectType->templateSubTypes[0].GetTypeInfo());
+		}
+
+		return false;
 	}
 
 	if ((Flags & asOBJ_SCRIPT_OBJECT) == 0)
@@ -3405,7 +3408,7 @@ TSharedPtr<FAngelscriptStaticJIT::FComputedTypeOffsets> FAngelscriptStaticJIT::G
 			if (bValidToHardcode)
 			{
 				Offsets->bCanHardcodeSize = true;
-				Offsets->HardcodedSize = Align(HardcodedSize, HardcodedAlignment);
+				Offsets->HardcodedSize = Align(HardcodedSize + PreviousPropertyHardcodedSize, HardcodedAlignment);
 				Offsets->HardcodedAlignment = HardcodedAlignment;
 
 				check(Offsets->HardcodedSize == ObjectType->size);
