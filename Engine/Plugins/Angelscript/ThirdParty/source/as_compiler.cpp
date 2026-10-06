@@ -18167,6 +18167,15 @@ void asCCompiler::CompileBooleanOperator(asCScriptNode *node, asCExprContext *lc
 			ConvertToVariable(rctx);
 			ReleaseTemporaryVariable(rctx->type, &rctx->bc);
 			rctx->bc.InstrW_W(asBC_CpyVtoV4, offset, rctx->type.stackOffset);
+
+			// Immediately release temporary variables, even if we're in a context where temporary lifetimes should be extended (ie for loop statements)
+			// Boolean operators can't leak references since they always return a value bool,
+			// and not deallocating here can incorrectly call destructors for temporaries whose initialization was skipped by shortcircuiting
+			{
+				TGuardValue ScopeDeallocImmediately(bDelayTempVariableDeallocs, false);
+				ProcessDeferredParams(rctx);
+			}
+
 			MergeExprBytecode(ctx, rctx);
 			ctx->bc.Label((short)label2);
 
