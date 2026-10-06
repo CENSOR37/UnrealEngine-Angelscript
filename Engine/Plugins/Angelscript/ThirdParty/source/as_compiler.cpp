@@ -5746,6 +5746,7 @@ void asCCompiler::CompileForRangeStatement(asCScriptNode *fnode, asCByteCode *bc
 {
 	// Add a variable scope that will be used by CompileBreak/Continue to know where to stop deallocating variables
 	AddVariableScope(true, true);
+	bc->Block(true);
 
 	int afterLabel = nextLabel++;
 	int continueLabel = nextLabel++;
@@ -5948,7 +5949,7 @@ void asCCompiler::CompileForRangeStatement(asCScriptNode *fnode, asCByteCode *bc
 		CheckVariableNameForShadowing(name, varNameNode);
 
 		// Add marker that the variable has been declared
-		bc->VarDecl((int)outFunc->scriptData->variables.GetLength());
+		int variableIndex = (int)outFunc->scriptData->variables.GetLength();
 		outFunc->AddVariable(name, type, offset);
 
 		if (auto* TypeInfo = type.GetTypeInfo())
@@ -5961,6 +5962,7 @@ void asCCompiler::CompileForRangeStatement(asCScriptNode *fnode, asCByteCode *bc
 		if (!iterateFunc->returnType.IsPrimitive())
 			iterateContext.bc.Instr(asBC_PopPtr);
 		iterateContext.bc.InstrDWORD(asBC_JNullR, afterLabel);
+		iterateContext.bc.VarDecl(variableIndex);
 
 		if (type.IsReference())
 		{
@@ -6017,7 +6019,6 @@ void asCCompiler::CompileForRangeStatement(asCScriptNode *fnode, asCByteCode *bc
 
 	//-------------------------------
 	// Join the code pieces
-	bc->Block(true);
 	bc->AddCode(&initContext.bc);
 
 	// Add a suspend bytecode inside the loop to guarantee
