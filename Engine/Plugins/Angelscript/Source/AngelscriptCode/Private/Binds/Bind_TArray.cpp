@@ -7,6 +7,7 @@
 #include "ClassGenerator/ASClass.h"
 
 #include "Containers/ScriptArray.h"
+#include "Templates/Greater.h"
 #include "UObject/UnrealType.h"
 #include "UObject/GarbageCollectionSchema.h"
 
