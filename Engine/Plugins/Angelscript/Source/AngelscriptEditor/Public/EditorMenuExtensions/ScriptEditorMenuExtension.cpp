@@ -101,6 +101,13 @@ FName UScriptEditorMenuExtension::GetExtensionPointOrDefault() const
 	return NAME_None;
 }
 
+FName UScriptEditorMenuExtension::GetToolMenuSectionNameOrDefault() const
+{
+	if (!ToolMenuSectionName.IsNone())
+		return ToolMenuSectionName;
+	return GetClass()->GetFName();
+}
+
 UObject* UScriptEditorMenuExtension::GetToolMenuContext(TSubclassOf<UObject> ContextClass) const
 {
 	if (ActiveToolMenuContext != nullptr && ContextClass.Get() != nullptr)
@@ -993,7 +1000,8 @@ void UScriptEditorMenuExtension::RegisterExtension(UASClass* ScriptClass)
 	break;
 	case EScriptEditorMenuExtensionLocation::ToolMenu:
 	{
-		Registered.SectionName = CDO->GetClass()->GetFName();
+		Registered.SectionName = CDO->GetToolMenuSectionNameOrDefault();
+		Registered.EntryName = CDO->GetClass()->GetFName();
 
 		auto* Menu = UToolMenus::Get()->ExtendMenu(Registered.ExtensionPoint);
 		FText SectionHeader = CDO->MenuSectionHeader;
@@ -1006,7 +1014,7 @@ void UScriptEditorMenuExtension::RegisterExtension(UASClass* ScriptClass)
 
 		FToolMenuSection& Section = Menu->AddSection(Registered.SectionName, SectionHeader, InsertPosition);
 		Section.Alignment = CDO->ToolMenuSectionAlign;
-		Section.AddDynamicEntry(Registered.SectionName, FNewToolMenuSectionDelegate::CreateLambda([CDO, Menu](FToolMenuSection& DynamicSection)
+		Section.AddDynamicEntry(Registered.EntryName,FNewToolMenuSectionDelegate::CreateLambda([CDO, Menu](FToolMenuSection& DynamicSection)
 		{
 			bool bIsMenu = (Menu->MenuType == EMultiBoxType::MenuBar) || (Menu->MenuType == EMultiBoxType::Menu);
 			CDO->BuildToolMenuSection(DynamicSection, bIsMenu);
@@ -1180,7 +1188,12 @@ void UScriptEditorMenuExtension::UnregisterExtension(FRegisteredExtender& Extens
 	case EScriptEditorMenuExtensionLocation::ToolMenu:
 	{
 		auto* Menu = UToolMenus::Get()->ExtendMenu(Extension.ExtensionPoint);
-		Menu->RemoveSection(Extension.SectionName);
+		if (FToolMenuSection* Section = Menu->FindSection(Extension.SectionName))
+		{
+			Section->Blocks.RemoveAll([&](const FToolMenuEntry& Entry) { return Entry.Name == Extension.EntryName; });
+			if (Section->Blocks.IsEmpty())
+				Menu->RemoveSection(Extension.SectionName);
+		}
 	}
 	break;
 	}

@@ -70,6 +70,9 @@ public:
 	FName ToolMenuInsertPosition;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Menu Extension")
+	FName ToolMenuSectionName;
+
+	UPROPERTY(EditDefaultsOnly, Category = "Menu Extension")
 	FText MenuSectionHeader;
 
 	UPROPERTY(EditDefaultsOnly, Category = "Menu Extension")
@@ -118,6 +121,7 @@ protected:
 	virtual void CallFunctionOnSelection(UFunction* Function, FExtenderSelection Selection) const;
 
 	virtual FName GetExtensionPointOrDefault() const;
+	virtual FName GetToolMenuSectionNameOrDefault() const;
 
 private:
 
@@ -128,6 +132,7 @@ private:
 		TSharedPtr<class FExtender> Extender;
 		FName ExtensionPoint;
 		FName SectionName;
+		FName EntryName;
 	};
 
 	static TMap<class UASClass*, FRegisteredExtender> RegisteredExtensions;
