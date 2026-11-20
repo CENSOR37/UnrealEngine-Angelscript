@@ -6,13 +6,13 @@
 #include "MotionBlurVelocityFlatten.ush"
 #include "../LensDistortion.ush"
 
-// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+// BEGIN NOVA: Separate World & First-Person Motion Blur
 #if SUBSTRATE_GBUFFER_FORMAT == 1
 #include "../Substrate/Substrate.ush"
 #else
 #include "../DeferredShadingCommon.ush"
 #endif
-// END CUSTOM
+// END NOVA
 
 
 //------------------------------------------------------- CONSTANTS
@@ -51,10 +51,10 @@ RWTexture2DArray<float4>	OutVelocityTileArray;
 
 RWTexture2D<float4>	DebugOutput;
 
-// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+// BEGIN NOVA: Separate World & First-Person Motion Blur
 float WorldMotionBlurScale;
 float FirstPersonMotionBlurScale;
-// END CUSTOM
+// END NOVA
 
 
 //------------------------------------------------------- FUNCTIONS
@@ -157,7 +157,7 @@ void MainCS(
 
 	Velocity = PreprocessVelocityForMotionBlur(DispatchThreadId, DeviceZ, Velocity, CameraMotionVelocity);
 
-	// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+	// BEGIN NOVA: Separate World & First-Person Motion Blur
 	// Skip GBuffer/Substrate read when both layer scales match.
 	BRANCH
 	if (WorldMotionBlurScale != FirstPersonMotionBlurScale)
@@ -186,7 +186,7 @@ void MainCS(
 	{
 		Velocity *= WorldMotionBlurScale;
 	}
-	// END CUSTOM
+	// END NOVA
 
 	FVelocityRange VelocityPolarRange;
 	float2 VelocityPolar;
