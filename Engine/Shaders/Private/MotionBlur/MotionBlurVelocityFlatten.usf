@@ -6,6 +6,14 @@
 #include "MotionBlurVelocityFlatten.ush"
 #include "../LensDistortion.ush"
 
+// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+#if SUBSTRATE_GBUFFER_FORMAT == 1
+#include "../Substrate/Substrate.ush"
+#else
+#include "../DeferredShadingCommon.ush"
+#endif
+// END CUSTOM
+
 
 //------------------------------------------------------- CONSTANTS
 
@@ -42,6 +50,11 @@ RWTexture2D<float3>	OutVelocityFlatTexture;
 RWTexture2DArray<float4>	OutVelocityTileArray;
 
 RWTexture2D<float4>	DebugOutput;
+
+// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+float WorldMotionBlurScale;
+float FirstPersonMotionBlurScale;
+// END CUSTOM
 
 
 //------------------------------------------------------- FUNCTIONS
@@ -143,6 +156,37 @@ void MainCS(
 	}
 
 	Velocity = PreprocessVelocityForMotionBlur(DispatchThreadId, DeviceZ, Velocity, CameraMotionVelocity);
+
+	// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+	// Skip GBuffer/Substrate read when both layer scales match.
+	BRANCH
+	if (WorldMotionBlurScale != FirstPersonMotionBlurScale)
+	{
+		const uint2 FirstPersonLookupPos = uint2(clamp(PixelPos + DepthOffset, int2(Velocity_ViewportMin), int2(Velocity_ViewportMax) - 1));
+		bool bIsFirstPersonPixel = false;
+
+	#if SUBSTRATE_GBUFFER_FORMAT == 1
+		FSubstrateAddressing SubstrateAddressing = GetSubstratePixelDataByteOffset(
+			FirstPersonLookupPos,
+			uint2(View.BufferSizeAndInvSize.xy),
+			Substrate.MaxBytesPerPixel);
+		FSubstratePixelHeader SubstratePixelHeader = UnpackSubstrateHeaderIn(
+			Substrate.MaterialTextureArray,
+			SubstrateAddressing,
+			Substrate.TopLayerTexture);
+		bIsFirstPersonPixel = SubstratePixelHeader.IsFirstPerson();
+	#else
+		FGBufferData GBufferData = GetGBufferDataUint(FirstPersonLookupPos);
+		bIsFirstPersonPixel = IsFirstPerson(GBufferData);
+	#endif
+
+		Velocity *= bIsFirstPersonPixel ? FirstPersonMotionBlurScale : WorldMotionBlurScale;
+	}
+	else
+	{
+		Velocity *= WorldMotionBlurScale;
+	}
+	// END CUSTOM
 
 	FVelocityRange VelocityPolarRange;
 	float2 VelocityPolar;

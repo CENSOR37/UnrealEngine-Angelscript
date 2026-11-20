@@ -13,6 +13,11 @@
 #include "PixelShaderUtils.h"
 #include "SceneViewState.h"
 
+// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+#include "SceneTextures.h"
+#include "Substrate/Substrate.h"
+// END CUSTOM
+
 namespace
 {
 #if !(UE_BUILD_SHIPPING || UE_BUILD_TEST)
@@ -91,6 +96,26 @@ namespace
 		TEXT("Currently causes shimmering on distance planes if disabled"),
 		ECVF_RenderThreadSafe);
 
+	// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+	TAutoConsoleVariable<float> CVarMotionBlurWorldScale(
+		TEXT("r.MotionBlur.WorldScale"),
+		1.0f,
+		TEXT("Multiplier for world-space motion blur velocity (0.0 disables world blur, 1.0 is full strength)."),
+		ECVF_RenderThreadSafe);
+
+	TAutoConsoleVariable<float> CVarMotionBlurFirstPersonScale(
+		TEXT("r.MotionBlur.FirstPersonScale"),
+		1.0f,
+		TEXT("Multiplier for FirstPerson primitive motion blur velocity (0.0 disables weapon/arms blur, 1.0 is full strength)."),
+		ECVF_RenderThreadSafe);
+
+	bool HasCustomMotionBlurLayerScale()
+	{
+		return !FMath::IsNearlyEqual(CVarMotionBlurWorldScale.GetValueOnRenderThread(), 1.0f)
+			|| !FMath::IsNearlyEqual(CVarMotionBlurFirstPersonScale.GetValueOnRenderThread(), 1.0f);
+	}
+	// END CUSTOM
+
 	FMatrix GetPreviousWorldToClipMatrix(const FViewInfo& View)
 	{
 		if (View.Family->EngineShowFlags.CameraInterpolation)
@@ -132,6 +157,15 @@ bool IsMotionBlurEnabled(const FViewInfo& View)
 	{
 		return false;
 	}
+
+	// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+	// Skip the entire motion blur pass if both world and first-person scales are effectively disabled.
+	if (CVarMotionBlurWorldScale.GetValueOnRenderThread() <= 0.001f
+		&& CVarMotionBlurFirstPersonScale.GetValueOnRenderThread() <= 0.001f)
+	{
+		return false;
+	}
+	// END CUSTOM
 
 	const int32 MotionBlurQuality = GetMotionBlurQualityFromCVar();
 
@@ -212,6 +246,14 @@ bool FVelocityFlattenTextures::AllowExternal(const FViewInfo& View)
 {
 	const bool bEnableCameraMotionBlur = View.bCameraMotionBlur.Get(true);
 	const bool bOverrideCameraMotionBlur = View.ClipToPrevClipOverride.IsSet();
+
+	// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+	// Bypass external velocity flatten (e.g. TSR) when per-layer motion blur scales are active.
+	if (HasCustomMotionBlurLayerScale())
+	{
+		return false;
+	}
+	// END CUSTOM
 
 	// Do not use external velocity flatten passes if the camera motion blur needs to be modified.
 	if (!bEnableCameraMotionBlur || bOverrideCameraMotionBlur)
@@ -349,6 +391,13 @@ public:
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, OutVelocityFlatTexture)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2DArray<float4>, OutVelocityTileArray)
 		SHADER_PARAMETER_RDG_TEXTURE_UAV(RWTexture2D<float4>, DebugOutput)
+
+		// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+		SHADER_PARAMETER(float, WorldMotionBlurScale)
+		SHADER_PARAMETER(float, FirstPersonMotionBlurScale)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSceneTextureUniformParameters, SceneTextures)
+		SHADER_PARAMETER_RDG_UNIFORM_BUFFER(FSubstrateGlobalUniformParameters, Substrate)
+		// END CUSTOM
 	END_SHADER_PARAMETER_STRUCT()
 };
 
@@ -653,6 +702,10 @@ void AddMotionBlurVelocityPass(
 	FRDGTextureRef VelocityTileTextureSetup = nullptr;
 
 	bool bViewUsesPreviousFlattenTexture = View.IsPerspectiveProjection() || CVarOrthoUsePreviousMotionVelocityFlattenPass.GetValueOnRenderThread() != 0;
+	// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+	bViewUsesPreviousFlattenTexture = bViewUsesPreviousFlattenTexture && !HasCustomMotionBlurLayerScale();
+	// END CUSTOM
+
 	if (bViewUsesPreviousFlattenTexture && Inputs.VelocityFlattenTextures.IsValid())
 	{
 		ensure(Inputs.VelocityFlattenTextures.VelocityFlatten.ViewRect == View.ViewRect);
@@ -708,6 +761,13 @@ void AddMotionBlurVelocityPass(
 		PassParameters->Velocity = Viewports.VelocityParameters;
 		PassParameters->DepthTexture = Inputs.SceneDepth.Texture;
 		PassParameters->VelocityTexture = Inputs.SceneVelocity.Texture;
+
+		// BEGIN CUSTOM: Separate World & First-Person Motion Blur
+		PassParameters->WorldMotionBlurScale = FMath::Max(0.0f, CVarMotionBlurWorldScale.GetValueOnRenderThread());
+		PassParameters->FirstPersonMotionBlurScale = FMath::Max(0.0f, CVarMotionBlurFirstPersonScale.GetValueOnRenderThread());
+		PassParameters->SceneTextures = View.GetSceneTextures().UniformBuffer;
+		PassParameters->Substrate = Substrate::BindSubstrateGlobalUniformParameters(View);
+		// END CUSTOM
 
 		PassParameters->OutVelocityFlatTexture = GraphBuilder.CreateUAV(VelocityFlatTexture);
 		PassParameters->OutVelocityTileArray = GraphBuilder.CreateUAV(VelocityTileTextureSetup);
