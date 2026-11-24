@@ -77,6 +77,9 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox_Late(FAngelscriptBinds::E
 	FBox_.Method("float64 GetVolume() const", METHOD_TRIVIAL(FBox, GetVolume));
 	FBox_.Method("void GetCenterAndExtents(FVector& Center, FVector& Extents) const", METHOD_TRIVIAL(FBox, GetCenterAndExtents));
 	FBox_.Method("FVector GetClosestPointTo( const FVector& In ) const", METHOD_TRIVIAL(FBox, GetClosestPointTo));
+	
+	FBox_.Method("float64 ComputeSquaredDistanceToPoint(const FVector& Point) const no_discard", METHOD_TRIVIAL(FBox, ComputeSquaredDistanceToPoint));
+	
 	FBox_.Method("FBox InverseTransformBy( const FTransform& M ) const", METHOD_TRIVIAL(FBox, InverseTransformBy));
 
 	FBox_.Method("FBox TransformBy( const FTransform& M ) const", METHODPR_TRIVIAL(FBox, FBox, TransformBy, (const FTransform&) const));
