@@ -207,6 +207,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds
 	{
 		return Name == *Str;
 	});
+	FAngelscriptBinds::DeprecatePreviousBind("Implicit comparison between FName and FString is deprecated. Convert one type to the other first.");
 
 	FAngelscriptBinds::BindGlobalFunction("const FName& __STATIC_NAME(int Id) no_discard", FUNC_TRIVIAL(FAngelscriptManager::GetStaticName));
 });
