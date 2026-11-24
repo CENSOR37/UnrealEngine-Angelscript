@@ -606,6 +606,19 @@ void FAngelscriptClassGenerator::Analyze(FModuleData& ModuleData, FClassData& Cl
 				break;
 			}
 
+			if (Type.bIsReference && !Type.bIsConst)
+			{
+				if (FunctionDesc->bNetFunction || FunctionDesc->bNetMulticast || FunctionDesc->bNetClient || FunctionDesc->bNetServer)
+				{
+					FAngelscriptManager::Get().ScriptCompileError(ModuleData.NewModule, FunctionDesc->LineNumber, FString::Printf(
+						TEXT("Replicated parameter %s to RPC function cannot be passed by non-const reference"), 
+						ANSI_TO_TCHAR(ParamName)));
+
+					ClassData.ReloadReq = EReloadRequirement::Error;
+					break;
+				}
+			}
+
 			FAngelscriptArgumentDesc ArgDesc;
 			ArgDesc.Type = Type;
 			ArgDesc.ArgumentName = ANSI_TO_TCHAR(ParamName);
