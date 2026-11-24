@@ -1672,8 +1672,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY_NEEDSCOMPARE(TArray_, "FArrayOperations::AddUnique", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 	SCRIPT_BIND_DOCUMENTATION(
-		"Will first do a check if the object already is in the array.\n"
-		"Returns 'True' if the object is added.\n");
+		"Adds a value to the array only if the array does not already contain that value, preventing duplicates.\n"
+		"Returns true if the value was added to the array, false if it was already contained.");
 
 	TArray_.Method("void Empty(int32 __any_implicit_integer ReservedSize = 0)", FUNC_NOJIT(FArrayOperations::Empty));
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Empty", false);
@@ -1706,22 +1706,27 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	TArray_.Method("bool Contains(const T&in if_handle_then_const Value) const no_discard", FUNC_NOJIT(FArrayOperations::Contains));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::Contains", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+	SCRIPT_BIND_DOCUMENTATION("Whether the array contains any instances of the specified value.");
 
 	TArray_.Method("int RemoveSingle(const T&in if_handle_then_const Value)", FUNC_NOJIT(FArrayOperations::RemoveSingle));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::RemoveSingle", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+	SCRIPT_BIND_DOCUMENTATION("Remove only the first instance of the specified value from the array. Returns the amount of values that were removed.");
 
 	TArray_.Method("int Remove(const T&in if_handle_then_const Value)", FUNC_NOJIT(FArrayOperations::Remove));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::Remove", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+	SCRIPT_BIND_DOCUMENTATION("Remove all instances of the specified value from the array. Returns the amount of values that were removed.");
 
 	TArray_.Method("int RemoveSingleSwap(const T&in if_handle_then_const Value, bool bAllowShrinking = true)", FUNC_NOJIT(FArrayOperations::RemoveSingleSwap));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::RemoveSingleSwap", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+	SCRIPT_BIND_DOCUMENTATION("Remove only the first instance of the specified value from the array, swapping it with the last value in the array to prevent array reallocation. Returns the amount of values that were removed.");
 	
 	TArray_.Method("int RemoveSwap(const T&in if_handle_then_const Value, bool bAllowShrinking = true)", FUNC_NOJIT(FArrayOperations::RemoveSwap));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOMPARE(TArray_, "FArrayOperations::RemoveSwap", false);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
+	SCRIPT_BIND_DOCUMENTATION("Remove all instances of the specified value from the array, swapping them with the last value in the array to prevent array reallocation. Returns the amount of values that were removed.");
 
 	TArray_.Method("void RemoveAt(int32 __any_implicit_integer Index)", FUNC_NOJIT(FArrayOperations::RemoveAt));
 	SCRIPT_NATIVE_TEMPLATED_CALL_NEEDSCOPY(TArray_, "FArrayOperations::RemoveAt", false);
