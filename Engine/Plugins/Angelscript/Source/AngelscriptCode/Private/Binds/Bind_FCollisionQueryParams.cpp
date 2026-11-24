@@ -379,9 +379,10 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FCollisionObjectQueryParams_La
 	});
 	SCRIPT_TRIVIAL_NATIVE_CONSTRUCTOR(FCollisionObjectQueryParams_, "FCollisionObjectQueryParams");
 
-	FCollisionObjectQueryParams_.Property("int32 ObjectTypesToQuery", &FCollisionObjectQueryParams::ObjectTypesToQuery);
 	FCollisionObjectQueryParams_.Property("uint8 IgnoreMask", &FCollisionObjectQueryParams::IgnoreMask);
 
+	FCollisionObjectQueryParams_.Method("int64 GetObjectTypesToQuery() const", METHODPR_TRIVIAL(int64, FCollisionObjectQueryParams, GetObjectTypesToQuery, () const));
+	FCollisionObjectQueryParams_.Method("void SetObjectTypesToQuery(int64 ObjectTypes)", METHODPR_TRIVIAL(void, FCollisionObjectQueryParams, SetObjectTypesToQuery, (int64 ObjectTypes)));
 	FCollisionObjectQueryParams_.Method("void AddObjectTypesToQuery(ECollisionChannel QueryChannel)", METHOD_TRIVIAL(FCollisionObjectQueryParams, AddObjectTypesToQuery));
 	FCollisionObjectQueryParams_.Method("void RemoveObjectTypesToQuery(ECollisionChannel QueryChannel)", METHOD_TRIVIAL(FCollisionObjectQueryParams, RemoveObjectTypesToQuery));
 	FCollisionObjectQueryParams_.Method("int32 GetQueryBitfield64() const", METHOD_TRIVIAL(FCollisionObjectQueryParams, GetQueryBitfield64));
