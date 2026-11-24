@@ -7,7 +7,7 @@
 
 struct FNameType : TAngelscriptPODPropertyType<FNameProperty>
 {
-	FString GetAngelscriptTypeName() const override
+	FString GetAngelscriptTypeName(const FAngelscriptTypeUsage& Usage) const override
 	{
 		return TEXT("FName");
 	}
@@ -108,7 +108,7 @@ struct FNameType : TAngelscriptPODPropertyType<FNameProperty>
 
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
-		OutCppForm.CppType = GetAngelscriptTypeName();
+		OutCppForm.CppType = GetAngelscriptTypeName(Usage);
 		return true;
 	}
 
@@ -133,7 +133,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FName_Declaration((int32)FAnge
 	Flags.bPOD = true;
 
 	auto FName_ = FAngelscriptBinds::ValueClass<FName>("FName", Flags);
-	FAngelscriptType::Register(MakeShared<FNameType>());
+	FAngelscriptType::Register(FName_, new FNameType());
 });
 
 AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FName((int32)FAngelscriptBinds::EOrder::Early+1, []

@@ -45,7 +45,7 @@ static void InvalidateReferencesToArray(FScriptArray& Array, FArrayOperations* O
 }
 #endif
 
-FString FAngelscriptArrayType::GetAngelscriptTypeName() const 
+FString FAngelscriptArrayType::GetAngelscriptTypeName(const FAngelscriptTypeUsage& Usage) const 
 {
 	return TEXT("TArray");
 }
@@ -1560,7 +1560,7 @@ void FArrayOperations::Shrink(FScriptArray& Arr, asCObjectType* Meta)
 
 struct FAngelscriptArrayIteratorType : public FAngelscriptType
 {
-	FString GetAngelscriptTypeName() const override
+	FString GetAngelscriptTypeName(const FAngelscriptTypeUsage& Usage) const override
 	{
 		return TEXT("TArrayIterator");
 	}
@@ -1576,7 +1576,7 @@ struct FAngelscriptArrayIteratorType : public FAngelscriptType
 
 struct FAngelscriptArrayConstIteratorType : public FAngelscriptType
 {
-	FString GetAngelscriptTypeName() const override
+	FString GetAngelscriptTypeName(const FAngelscriptTypeUsage& Usage) const override
 	{
 		return TEXT("TArrayConstIterator");
 	}
@@ -1759,8 +1759,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 	SCRIPT_NATIVE_TEMPLATED_CALL(TArray_, "FArrayOperations::Shrink", true);
 	FAngelscriptBinds::PreviousBindPassScriptObjectTypeAsFirstParam();
 
-	auto ArrayType = MakeShared<FAngelscriptArrayType>();
-	FAngelscriptType::Register(ArrayType);
+	auto ArrayType = new FAngelscriptArrayType();
+	FAngelscriptType::Register(TArray_, ArrayType);
 	FAngelscriptType::RegisterTypeFinder([ArrayType](FProperty* Property, FAngelscriptTypeUsage& Usage) -> bool
 	{
 		FArrayProperty* ArrayProp = CastField<FArrayProperty>(Property);
@@ -1776,9 +1776,6 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 		return true;
 	});
 
-	FAngelscriptType::Register(MakeShared<FAngelscriptArrayIteratorType>());
-	FAngelscriptType::Register(MakeShared<FAngelscriptArrayConstIteratorType>());
-
 	FBindFlags ItFlags;
 	ItFlags.bTemplate = true;
 	ItFlags.TemplateType = "<T>";
@@ -1787,6 +1784,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 #if AS_ITERATOR_DEBUGGING
 	TArrayIterator_.Destructor("void f()", FUNC_NOJIT(FArrayIterator::Destruct));
 #endif
+
+	FAngelscriptType::Register(TArrayIterator_, new FAngelscriptArrayIteratorType());
 
 	TArrayIterator_.Constructor("void f(const TArrayIterator<T>& Other)", FUNC_NOJIT(FArrayIterator::CopyConstruct));
 	TArrayIterator_.Method("TArrayIterator<T>& opAssign(const TArrayIterator<T>& Other)", FUNC_NOJIT(FArrayIterator::Assignment));
@@ -1802,6 +1801,8 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_TArray(FAngelscriptBinds::EOrd
 #if AS_ITERATOR_DEBUGGING
 	TArrayConstIterator_.Destructor("void f()", FUNC_NOJIT(FArrayIterator::Destruct));
 #endif
+
+	FAngelscriptType::Register(TArrayConstIterator_, new FAngelscriptArrayConstIteratorType());
 
 	TArrayConstIterator_.Constructor("void f(const TArrayConstIterator<T>& Other)", FUNC_NOJIT(FArrayIterator::CopyConstruct));
 	TArrayConstIterator_.Method("TArrayConstIterator<T>& opAssign(const TArrayConstIterator<T>& Other)", FUNC_NOJIT(FArrayIterator::Assignment));
@@ -1945,6 +1946,13 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType, asCString* 
 	int32 SubTypeId = TemplateType->GetSubTypeId(0);
 	auto Type = FAngelscriptTypeUsage::FromTypeId(SubTypeId);
 
+	if (!Type.IsValid())
+	{
+		if (ErrorMessage != nullptr)
+			*ErrorMessage = "Subtype is not valid for array element";
+		return nullptr;
+	}
+
 	// We don't allow containers of templated types,
 	if (!Type.CanBeTemplateSubType())
 	{
@@ -1955,13 +1963,6 @@ FArrayOperations* ValidateArrayOperations(asITypeInfo* TemplateType, asCString* 
 		
 	Ops = new FArrayOperations();
 	TemplateType->SetUserData(Ops);
-
-	if (!Type.IsValid())
-	{
-		if (ErrorMessage != nullptr)
-			*ErrorMessage = "Subtype could not be found";
-		return nullptr;
-	}
 
 	if (!(Type.CanConstruct() && Type.CanDestruct() && Type.CanCopy()))
 	{

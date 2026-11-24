@@ -2902,11 +2902,11 @@ void FAngelscriptManager::UpdateScriptReferencesInUnrealData(struct asModuleRefe
 {
 	auto UpdateTypeUsage = [&](FAngelscriptTypeUsage& Type)
 	{
-		if (Type.ScriptClass != nullptr)
+		if (Type.ScriptType != nullptr)
 		{
-			auto* NewTypeInfo = UpdateMap.Types.FindRef((asCTypeInfo*)Type.ScriptClass);
+			auto* NewTypeInfo = UpdateMap.Types.FindRef((asCTypeInfo*)Type.ScriptType);
 			if (NewTypeInfo != nullptr)
-				Type.ScriptClass = NewTypeInfo;
+				Type.ScriptType = NewTypeInfo;
 		}
 	};
 
@@ -2963,7 +2963,8 @@ void FAngelscriptManager::CompileModule_Types_Stage1(ECompileType CompileType, T
 
 	// Generate the angelscript module
 	auto* ScriptModule = (asCModule*)Engine->GetModule(TCHAR_TO_ANSI(*TempName), asGM_ALWAYS_CREATE);
-	ScriptModule->baseModuleName = TCHAR_TO_ANSI(*Module->ModuleName);
+	if (CompileType != ECompileType::Initial)
+		ScriptModule->unsuffixedModuleName = TCHAR_TO_ANSI(*Module->ModuleName);
 
 	// Check if we have precompiled data for this module and use it if we can
 	if (PrecompiledData != nullptr && bUsePrecompiledData)
@@ -3558,7 +3559,7 @@ void FAngelscriptManager::ScriptCompileError(TSharedPtr<FAngelscriptModuleDesc> 
 void FAngelscriptManager::ScriptCompileError(UClass* InsideClass, const FString& FunctionName, const FString& Message, bool bIsError)
 {
 	auto* ScriptTypePtr = (asITypeInfo*)InsideClass->ScriptTypePtr;
-	if (ScriptTypePtr == nullptr)
+	if (ScriptTypePtr == nullptr || ScriptTypePtr->GetModule() == nullptr)
 	{
 		ensureMsgf(false, TEXT("Not a script class."));
 		return;

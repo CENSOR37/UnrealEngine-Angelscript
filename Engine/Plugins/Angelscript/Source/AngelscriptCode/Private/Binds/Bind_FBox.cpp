@@ -8,14 +8,14 @@
 
 struct FBoxType : TAngelscriptBaseStructType<FBox>
 {
-	FString GetAngelscriptTypeName() const override
+	FString GetAngelscriptTypeName(const FAngelscriptTypeUsage& Usage) const override
 	{
 		return TEXT("FBox");
 	}
 
 	bool GetCppForm(const FAngelscriptTypeUsage& Usage, FCppForm& OutCppForm) const override
 	{
-		OutCppForm.CppType = GetAngelscriptTypeName();
+		OutCppForm.CppType = GetAngelscriptTypeName(Usage);
 		return true;
 	}
 };
@@ -27,7 +27,7 @@ AS_FORCE_LINK const FAngelscriptBinds::FBind Bind_FBox(FAngelscriptBinds::EOrder
 	Flags.ExtraFlags |= asOBJ_BASICMATHTYPE;
 
 	auto FBox_ = FAngelscriptBinds::ValueClass<FBox>("FBox", Flags);
-	FAngelscriptType::Register(MakeShared<FBoxType>());
+	FAngelscriptType::Register(FBox_, new FBoxType());
 	FBox_.SetTypeUserData(TBaseStructure<FBox>::Get());
 
 	FBox_.Constructor("void f()", [](FBox* Address)

@@ -26,6 +26,13 @@
 #include "EditorSubsystem.h"
 #endif
 
+#include "StartAngelscriptHeaders.h"
+#include "as_context.h"
+#include "as_datatype.h"
+#include "as_objecttype.h"
+#include "as_scriptengine.h"
+#include "EndAngelscriptHeaders.h"
+
 static int32 GAngelscriptNewIterators = 1;
 static FAutoConsoleVariableRef CVar_AngelscriptNewIterators(TEXT("angelscript.UseNewIterators"), GAngelscriptNewIterators, TEXT(""));
 
@@ -2858,10 +2865,15 @@ void FAngelscriptPreprocessor::ResolveSuperClass(TSharedPtr<FAngelscriptClassDes
 	ResolvingClasses.Add(ClassDesc);
 	ClassDesc->bSuperIsCodeClass = false;
 
-	auto SuperType = FAngelscriptType::GetByAngelscriptTypeName(ClassDesc->SuperClass);
+	FAngelscriptTypeUsage SuperType;
+
+	asCTypeInfo* SuperTypeInfo = (asCTypeInfo*)FAngelscriptManager::Get().Engine->GetTypeInfoByName(TCHAR_TO_ANSI(*ClassDesc->SuperClass));
+	if (SuperTypeInfo != nullptr && (SuperTypeInfo->flags & asOBJ_SCRIPT_OBJECT) == 0)
+		SuperType = FAngelscriptTypeUsage::FromTypeId(SuperTypeInfo->GetTypeId());
+
 	if (SuperType.IsValid())
 	{
-		UClass* Class = SuperType->GetClass(FAngelscriptTypeUsage::DefaultUsage);
+		UClass* Class = SuperType.GetClass();
 		if (Class != nullptr)
 		{
 			ClassDesc->bSuperIsCodeClass = true;
