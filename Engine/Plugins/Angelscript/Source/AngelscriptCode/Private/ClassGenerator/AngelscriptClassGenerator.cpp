@@ -5359,7 +5359,20 @@ void FAngelscriptClassGenerator::VerifyClass(FModuleData& ModuleData, TSharedPtr
 
 				if (ParentComponentProperty != nullptr && ParentComponent != nullptr)
 				{
-					if (!ParentComponent->IsA<USceneComponent>())
+					if (ParentComponent == ChildComponent)
+					{
+						int LineNumber = ClassDesc->LineNumber;
+						auto PropDesc = ClassDesc->GetProperty(DefComp.ComponentName.ToString());
+						if (PropDesc.IsValid())
+							LineNumber = PropDesc->LineNumber;
+
+						FAngelscriptManager::Get().ScriptCompileError(
+							ModuleData.NewModule, LineNumber,
+							FString::Printf(TEXT("Component %s cannot be attached to itself."),
+								*DefComp.ComponentName.ToString()), true);
+						ModuleData.NewModule->bModuleSwapInError = true;
+					}
+					else if (!ParentComponent->IsA<USceneComponent>())
 					{
 						int LineNumber = ClassDesc->LineNumber;
 						auto PropDesc = ClassDesc->GetProperty(DefComp.ComponentName.ToString());
