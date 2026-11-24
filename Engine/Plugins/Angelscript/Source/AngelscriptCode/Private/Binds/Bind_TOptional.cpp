@@ -180,11 +180,23 @@ struct ANGELSCRIPTCODE_API FAngelscriptOptionalType final : FAngelscriptType
 		return Usage.SubTypes[0].GetValueAlignment();
 	}
 
-	virtual bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return false; }
+	virtual bool CanBeArgument(const FAngelscriptTypeUsage& Usage) const override { return true; }
 
 	virtual void SetArgument(const FAngelscriptTypeUsage& Usage, int32 ArgumentIndex, class asIScriptContext* Context, struct FFrame& Stack, const FArgData& Data) const override
 	{
-		check(false);
+		FAngelscriptOptional* Arg = (FAngelscriptOptional*)Data.StackPtr;
+		ConstructValue(Usage, Arg);
+
+		if (Usage.bIsReference)
+		{
+			FAngelscriptOptional& Ref = Stack.StepCompiledInRef<FOptionalProperty,FAngelscriptOptional>(Arg);
+			Context->SetArgAddress(ArgumentIndex, &Ref);
+		}
+		else
+		{
+			Stack.StepCompiledIn<FOptionalProperty>(Arg);
+			Context->SetArgObject(ArgumentIndex, Arg);
+		}
 	}
 
 	virtual bool CanBeReturned(const FAngelscriptTypeUsage& Usage) const override { return true; }
