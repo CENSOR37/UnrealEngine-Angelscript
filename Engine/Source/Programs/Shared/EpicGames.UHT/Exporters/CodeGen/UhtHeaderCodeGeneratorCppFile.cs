@@ -2876,7 +2876,9 @@ namespace EpicGames.UHT.Exporters.CodeGen
 			// Custom thunks not supported for export
 			if (function.FunctionExportFlags.HasFlag(UhtFunctionExportFlags.CustomThunk))
 				bBindMethodPtr = false;
-			if (classObj.NativeInterface != null)
+			if (classObj.ClassType == UhtClassType.NativeInterface)
+				bBindMethodPtr = false;
+			if (classObj.ClassType == UhtClassType.Interface)
 				bBindMethodPtr = false;
 
 			if (bBindMethodPtr)
@@ -2933,12 +2935,12 @@ namespace EpicGames.UHT.Exporters.CodeGen
 				if (function.FunctionFlags.HasFlag(EFunctionFlags.Static))
 				{
 					// Static methods should be exposed as function pointers directly
-					GenericPtrStr = $"ERASE_FUNCTION_PTR(&{classObj.Namespace.FullSourceName}{classObj.NativeFunctionCallName}::{FunctionImpl}, {ParamStr}, ERASE_ARGUMENT_PACK({ReturnStr}))";
+					GenericPtrStr = $"ERASE_FUNCTION_PTR(&{classObj.SelfOrNativeInterface.FullyQualifiedSourceName}::{FunctionImpl}, {ParamStr}, ERASE_ARGUMENT_PACK({ReturnStr}))";
 				}
 				else
 				{
 					// Instance methods should be exposed through method type erasure
-					GenericPtrStr = $"ERASE_METHOD_PTR({classObj.Namespace.FullSourceName}{classObj.NativeFunctionCallName}, {FunctionImpl}, {ParamStr}, ERASE_ARGUMENT_PACK({ReturnStr}))";
+					GenericPtrStr = $"ERASE_METHOD_PTR({classObj.SelfOrNativeInterface.FullyQualifiedSourceName}, {FunctionImpl}, {ParamStr}, ERASE_ARGUMENT_PACK({ReturnStr}))";
 				}
 			}
 			else
